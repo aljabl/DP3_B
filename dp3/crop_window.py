@@ -56,12 +56,12 @@ _CROP_WINDOW = st.components.v2.component(
     "stem_similarity_crop_window",
     html="""
         <div class="crop-window-control">
-          <div class="crop-window-heading">Drag the 30-second window across the song</div>
+          <div class="crop-window-heading"></div>
           <div class="crop-window-track" aria-label="Full song waveform">
             <div class="crop-window-bars"></div>
             <div class="crop-window-bars crop-window-bars-active"></div>
             <div class="crop-window-selection" role="slider" tabindex="0"
-                 aria-label="30-second crop position" aria-valuemin="0"></div>
+                 aria-label="Crop position" aria-valuemin="0"></div>
           </div>
           <div class="crop-window-times"><span class="crop-window-range"></span><span class="crop-window-duration"></span></div>
         </div>
@@ -93,6 +93,9 @@ _CROP_WINDOW = st.components.v2.component(
           const total = root.querySelector('.crop-window-duration');
           const duration = Number(data.duration);
           const windowSeconds = Number(data.windowSeconds);
+          root.querySelector('.crop-window-heading').textContent =
+            `Drag the ${windowSeconds}-second window across the song`;
+          selection.setAttribute('aria-label', `${windowSeconds}-second crop position`);
           const maxStart = Math.max(0, duration - windowSeconds);
           const clamp = value => Math.max(0, Math.min(maxStart, value));
           let start = clamp(Number(data.start) || 0);
@@ -173,17 +176,19 @@ _CROP_WINDOW = st.components.v2.component(
 )
 
 
-def crop_window(upload: UploadedAudio, audio_id: str, peaks: list[float]) -> float:
-    """Return the selected start time for a draggable 30-second crop."""
-    key = f"crop_window_{audio_id}"
-    initial = upload.clip_start_seconds or 0.0
+def crop_window(upload: UploadedAudio, audio_id: str, peaks: list[float],
+                window_seconds: int = CLIP_SECONDS) -> float:
+    """Return the selected start time for a draggable crop."""
+    key = f"crop_window_{audio_id}_{window_seconds}"
+    initial = upload.clip_start_seconds if upload.clip_seconds == window_seconds else 0.0
+    initial = initial or 0.0
     current = st.session_state.get(key, {}).get("start", initial)
     result = _CROP_WINDOW(
         data={"peaks": peaks, "duration": upload.duration_seconds,
-              "windowSeconds": CLIP_SECONDS, "start": current},
+              "windowSeconds": window_seconds, "start": current},
         default={"start": initial},
         on_start_change=lambda: None,
         key=key,
     )
-    max_start = upload.duration_seconds - CLIP_SECONDS
+    max_start = upload.duration_seconds - window_seconds
     return min(max(float(result.start), 0.0), max_start)

@@ -9,9 +9,12 @@ import streamlit as st
 from dp3 import config
 from dp3.crop_window import crop_window, format_crop_time, waveform_peaks
 from dp3.save_audio import save_and_index_upload
-from dp3.search import SimilarityIndex, SearchResult, query_descriptors
+from dp3.search import (SimilarityIndex, SearchResult, excerpt_file_bytes,
+                        query_descriptors, query_window_descriptors)
 from dp3.stem_service import DATA_ROOT, load_or_separate, stem_cache_key, stem_names
 from dp3.ui import EMPTY_MAP, apply_style, install_stem_pane_resizer, waveform_player_html
+from dp3.window_index import (build_window_index, index_failure_count, index_progress,
+                              load_window_index)
 from dp3.upload import (
     CLIP_SECONDS,
     CLIP_TOLERANCE_SECONDS,
@@ -51,6 +54,19 @@ def get_similarity_index() -> SimilarityIndex:
     return _load_similarity_index((*version, user_features.stat().st_mtime_ns if user_features.exists() else 0))
 
 
+@st.cache_resource
+def _cached_window_index(stem: str, database_version: tuple[int, int],
+                         base_index_id: int, _base_index: SimilarityIndex) -> SimilarityIndex:
+    return load_window_index(_base_index, stem)
+
+
+def get_window_index(stem: str, base_index: SimilarityIndex) -> SimilarityIndex:
+    path = DATA_ROOT / "index" / "windows_15.sqlite3"
+    journal = path.with_name(path.name + "-wal")
+    version = tuple(file.stat().st_mtime_ns if file.exists() else 0 for file in (path, journal))
+    return _cached_window_index(stem, version, id(base_index), base_index)
+
+
 def add_uploads(uploads: dict[str, UploadedAudio], files: list) -> list[str]:
     """Copy newly uploaded files into the current session's memory."""
     added = []
@@ -64,6 +80,10 @@ def add_uploads(uploads: dict[str, UploadedAudio], files: list) -> list[str]:
             if abs(upload.duration_seconds - CLIP_SECONDS) <= CLIP_TOLERANCE_SECONDS:
                 upload.clip_bytes = whole_clip_audio(upload)
                 upload.clip_start_seconds = 0.0
+            elif abs(upload.duration_seconds - 15) <= CLIP_TOLERANCE_SECONDS:
+                upload.clip_bytes = whole_clip_audio(upload, 15)
+                upload.clip_start_seconds = 0.0
+                upload.clip_seconds = 15
         except AudioUploadError as exc:
             st.error(f"{file.name}: {exc}")
             continue
@@ -188,7 +208,7 @@ def show_library(uploads: dict[str, UploadedAudio], selected_id: str | None) -> 
                 accept_multiple_files=True,
                 key="upload_drop_zone",
                 label_visibility="collapsed",
-                help="Choose or drop WAV, MP3, or ALAC files. Longer audio can be cropped to 30 seconds.",
+                help="Choose or drop WAV, MP3, or ALAC files. Crop them to 15 or 30 seconds.",
             )
             st.html('<div class="upload-hint">or drop a clip here<br>WAV, MP3, or ALAC</div>')
 
@@ -206,20 +226,36 @@ def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
     st.html(f'<div class="eyebrow">SONG</div><h1 class="panel-title">{title}</h1>'
             f'<h2 class="artist-heading">{artist}</h2>')
 
+    clip_seconds = st.radio(
+        "Crop length", (30, 15),
+        index=1 if upload.duration_seconds < CLIP_SECONDS - CLIP_TOLERANCE_SECONDS else 0,
+        format_func=lambda seconds: f"{seconds} seconds",
+        horizontal=True, key=f"clip_length_{audio_id}",
+    )
+    if (abs(upload.duration_seconds - clip_seconds) <= CLIP_TOLERANCE_SECONDS
+            and (upload.clip_bytes is None or upload.clip_seconds != clip_seconds)):
+        try:
+            upload.clip_bytes = whole_clip_audio(upload, clip_seconds)
+        except AudioUploadError as exc:
+            st.error(str(exc))
+            return False
+        upload.clip_start_seconds = 0.0
+        upload.clip_seconds = clip_seconds
     crop_preview = None
-    selected_crop_saved = upload.clip_bytes is not None
-    if upload.duration_seconds > CLIP_SECONDS + CLIP_TOLERANCE_SECONDS:
+    selected_crop_saved = upload.clip_bytes is not None and upload.clip_seconds == clip_seconds
+    if upload.duration_seconds > clip_seconds + CLIP_TOLERANCE_SECONDS:
         try:
             waveforms = st.session_state.setdefault("crop_waveforms", {})
             if audio_id not in waveforms:
                 waveforms[audio_id] = waveform_peaks(upload)
-            start = crop_window(upload, audio_id, waveforms[audio_id])
-            crop_preview = crop_audio(upload, start)
+            start = crop_window(upload, audio_id, waveforms[audio_id], clip_seconds)
+            crop_preview = crop_audio(upload, start, clip_seconds)
         except AudioUploadError as exc:
             st.error(str(exc))
             return False
         selected_crop_saved = (
             upload.clip_bytes is not None
+            and upload.clip_seconds == clip_seconds
             and upload.clip_start_seconds is not None
             and abs(start - upload.clip_start_seconds) < 0.05
         )
@@ -244,18 +280,19 @@ def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
             unsafe_allow_javascript=True,
         )
 
-    if upload.duration_seconds < CLIP_SECONDS - CLIP_TOLERANCE_SECONDS:
-        st.warning("This song is shorter than 30 seconds. Upload a longer file.")
+    if upload.duration_seconds < clip_seconds - CLIP_TOLERANCE_SECONDS:
+        st.warning(f"This song is shorter than {clip_seconds} seconds. Choose a shorter crop or upload a longer file.")
         return False
 
     if crop_preview is not None:
         st.caption(
-            f"30-second crop · {format_crop_time(start)}–{format_crop_time(start + CLIP_SECONDS)}"
+            f"{clip_seconds}-second crop · {format_crop_time(start)}–{format_crop_time(start + clip_seconds)}"
         )
-        if st.button("Save this 30-second crop", key=f"save_crop_{audio_id}",
+        if st.button(f"Save this {clip_seconds}-second crop", key=f"save_crop_{audio_id}_{clip_seconds}",
                      disabled=selected_crop_saved):
             upload.clip_bytes = crop_preview
             upload.clip_start_seconds = start
+            upload.clip_seconds = clip_seconds
             st.rerun()
 
     model_name = st.selectbox(
@@ -292,8 +329,10 @@ def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
         if st.button(
             "Save song to disk",
             key=f"save_song_{audio_id}",
-            disabled=not selected_crop_saved,
-            help="Save the selected 30-second crop first." if not selected_crop_saved else None,
+            disabled=not selected_crop_saved or clip_seconds != 30,
+            help=("Save a 30-second crop to add this song to the library."
+                  if clip_seconds == 15 else
+                  "Save the selected 30-second crop first." if not selected_crop_saved else None),
             width="stretch",
         ):
             with st.spinner(f"Saving the song, separating {len(stem_names(model_name))} stems, and indexing them..."):
@@ -352,10 +391,12 @@ def show_stems(stems: dict[str, bytes], clip_key: str) -> str | None:
     return selected
 
 
-def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[str | None, list[SearchResult] | None]:
+def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
+    str | None, list[SearchResult] | None, tuple[float, float] | None,
+]:
     with st.container(key="song_panel", gap="xxsmall"):
         if not show_song_audio(upload, audio_id):
-            return None, None
+            return None, None, None
 
         model_name = st.session_state[f"demucs_model_{audio_id}"]
         clip_key = stem_cache_key(upload, model_name)
@@ -373,14 +414,14 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[str | None, l
                         st.error(f"Could not separate this clip: {exc}")
                     else:
                         st.rerun()
-            return None, None
+            return None, None, None
 
         st.html('<div class="separated-status">Separated ✓</div>')
 
         selected_stem = show_stems(stems, clip_key)
         if selected_stem is None:
-            return None, None
-        searches: dict[tuple[str, str, bool], list[SearchResult]] = st.session_state.setdefault(
+            return None, None, None
+        searches: dict[tuple, list[SearchResult]] = st.session_state.setdefault(
             "search_results", {}
         )
         with st.container(key="search_action", gap="small"):
@@ -388,6 +429,29 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[str | None, l
                 '<div class="selected-label">Selected stem</div>'
                 f'<div class="selected-name">{selected_stem.capitalize()}</div>'
             )
+            search_seconds = upload.clip_seconds
+            ready = True
+            base_index = None
+            if search_seconds == 15:
+                try:
+                    base_index = get_similarity_index()
+                    complete, total = index_progress(base_index)
+                    ready = complete == total
+                    if ready and (failed := index_failure_count(base_index)):
+                        st.warning(f"{failed} saved songs could not be decoded for 15-second search.")
+                except Exception as exc:
+                    st.error(f"Could not check the 15-second index: {exc}")
+                    ready = False
+                if not ready and base_index is not None:
+                    st.info(f"15-second windows indexed for {complete} of {total} songs. "
+                            "Build the index once to search the full library.")
+                    if st.button("Build or resume 15-second index", key=f"build_windows_{clip_key}"):
+                        bar = st.progress(complete / max(total, 1))
+                        def update(done: int, count: int, track: str) -> None:
+                            bar.progress(done / max(count, 1), text=f"Indexing {done}/{count} songs")
+                        with st.spinner("Extracting saved stem windows; this may take a long time..."):
+                            build_window_index(base_index, workers=4, progress=update)
+                        st.rerun()
             action, scope = st.columns([1, 1.15], gap="small", vertical_alignment="center")
             with scope:
                 all_stems = st.checkbox(
@@ -396,20 +460,35 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[str | None, l
                     help="Include every stem type available in the saved search index.",
                     persist_state="session",
                     wrap=True,
+                    disabled=search_seconds == 15,
                 )
-            search_key = (clip_key, selected_stem, all_stems)
+            all_stems = all_stems if search_seconds == 30 else False
+            search_key = (clip_key, selected_stem, all_stems, search_seconds)
             with action:
-                if st.button("⌕  Find similar", key=f"search_button_{clip_key}", use_container_width=True):
+                if st.button("⌕  Find similar", key=f"search_button_{clip_key}",
+                             use_container_width=True, disabled=not ready):
                     with st.spinner("Extracting stem features and searching the index..."):
                         try:
-                            query = query_descriptors(upload.clip_bytes, stems[selected_stem], selected_stem)
-                            searches[search_key] = get_similarity_index().search(
+                            if search_seconds == 15:
+                                query = query_window_descriptors(
+                                    upload.clip_bytes, stems[selected_stem],
+                                    selected_stem, 0.0,
+                                )
+                            else:
+                                query = query_descriptors(
+                                    upload.clip_bytes, stems[selected_stem], selected_stem,
+                                )
+                            index = (get_window_index(selected_stem, base_index)
+                                     if search_seconds == 15 else get_similarity_index())
+                            searches[search_key] = index.search(
                                 selected_stem, query, upload=upload, limit=3,
                                 all_stems=all_stems,
+                                distinct_songs=search_seconds == 15,
                             )
                         except Exception as exc:
                             st.error(f"Could not search this stem: {exc}")
-        return selected_stem, searches.get(search_key)
+        focus = (upload.clip_start_seconds or 0.0, 15.0) if search_seconds == 15 else None
+        return selected_stem, searches.get(search_key), focus
 
 
 def show_results_panel(
@@ -418,6 +497,7 @@ def show_results_panel(
     results: list[SearchResult] | None = None,
     *,
     audio_id: str | None = None,
+    query_window: tuple[float, float] | None = None,
 ) -> None:
     with st.container(key="results_panel"):
         st.html('<div class="map-note">Visual map coming soon</div>')
@@ -429,6 +509,10 @@ def show_results_panel(
         st.html('<div class="eyebrow">RESULTS</div>' f'<h2 class="panel-title">{heading}</h2>')
         if selected_stem and upload is not None:
             st.html(f'<h3 class="artist-heading">{escape(upload.display_artist)}</h3>')
+        if results is not None and query_window is not None:
+            start, duration = query_window
+            st.caption(f"Searching {format_crop_time(start)}–{format_crop_time(start + duration)} "
+                       "of the selected stem")
         if results is None:
             st.html(EMPTY_MAP)
             return
@@ -443,25 +527,42 @@ def show_results_panel(
                     f"{result.dataset.upper()} · {result.stem.capitalize()} stem · "
                     f"cosine similarity {result.similarity:.3f}"
                 )
-                st.write("Full song")
-                mix_format = "audio/mpeg" if result.mix_path.suffix.lower() == ".mp3" else "audio/wav"
+                matched_window = result.match_start_seconds is not None
+                if matched_window:
+                    start = result.match_start_seconds
+                    end = start + result.match_duration_seconds
+                    st.caption(f"Best matching window in saved clip: "
+                               f"{format_crop_time(start)}–{format_crop_time(end)}")
+                    mix_audio = excerpt_file_bytes(result.mix_path, start)
+                    stem_audio = excerpt_file_bytes(result.stem_path, start)
+                    mix_format = stem_format = "audio/wav"
+                    st.write("Matching song excerpt")
+                else:
+                    mix_audio = result.mix_path.read_bytes()
+                    stem_audio = result.stem_path.read_bytes()
+                    mix_format = "audio/mpeg" if result.mix_path.suffix.lower() == ".mp3" else "audio/wav"
+                    stem_format = "audio/flac"
+                    st.write("Full song")
                 st.html(
                     waveform_player_html(
-                        result.mix_path.read_bytes(),
+                        mix_audio,
                         key=f"result_{number}_{result.dataset}_{result.track_id}_mix",
-                        label=f"{result.title} by {result.display_artist} full song",
+                        label=(f"{result.title} by {result.display_artist} matching excerpt"
+                               if matched_window else
+                               f"{result.title} by {result.display_artist} full song"),
                         mime_type=mix_format,
                         bars=48,
                     ),
                     unsafe_allow_javascript=True,
                 )
-                st.write(f"{result.stem.capitalize()} stem")
+                st.write(f"{result.stem.capitalize()} stem" + (" excerpt" if matched_window else ""))
                 st.html(
                     waveform_player_html(
-                        result.stem_path.read_bytes(),
+                        stem_audio,
                         key=f"result_{number}_{result.dataset}_{result.track_id}_{result.stem}",
-                        label=f"{result.title} by {result.display_artist} {result.stem} stem",
-                        mime_type="audio/flac",
+                        label=(f"{result.title} by {result.display_artist} {result.stem} "
+                               f"stem{' excerpt' if matched_window else ''}"),
+                        mime_type=stem_format,
                         bars=48,
                     ),
                     unsafe_allow_javascript=True,
@@ -489,9 +590,10 @@ def main() -> None:
     with library:
         show_library(uploads, selected_id)
     with song:
-        selected_stem, found = show_song_panel(uploads[selected_id], selected_id)
+        selected_stem, found, query_window = show_song_panel(uploads[selected_id], selected_id)
     with results:
-        show_results_panel(uploads[selected_id], selected_stem, found, audio_id=selected_id)
+        show_results_panel(uploads[selected_id], selected_stem, found,
+                           audio_id=selected_id, query_window=query_window)
     install_stem_pane_resizer(open_pane=st.session_state.pop("open_stem_pane", False))
 
 

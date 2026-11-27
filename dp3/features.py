@@ -122,6 +122,26 @@ class FeatureExtractor:
 
         return level < self.silence_db
 
+    def analyze_search_window(self, mix: np.ndarray, stems: dict[str, np.ndarray]) -> dict:
+        """Extract only the search facets from a short mix window and its stems.
+
+        The beat grid and rhythm context are shared by every stem in the window.
+        A silent stem is omitted, just as it is in the full-clip extraction.
+        """
+        tempo, _, times = self.track_beats(mix)
+        context = (self.extractors[config.RHYTHM].context(mix, times, tempo)
+                   if config.RHYTHM in self.policy.indexed_facets() else None)
+        out = {}
+        for name, audio in stems.items():
+            if self.is_silent(self.level_db(audio, mix)):
+                continue
+            vectors = {}
+            for facet in self.policy.facets_for(name):
+                args = (audio, context) if facet == config.RHYTHM else (audio,)
+                vectors[facet] = self.extractors[facet].extract(*args)
+            out[name] = vectors
+        return out
+
     def analyze(self, mix: np.ndarray, stems: dict) -> dict:
         """
         Main entry point. Beat-track the mix, then compute features for every

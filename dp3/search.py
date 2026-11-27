@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 
+import librosa
 import numpy as np
 import pandas as pd
 import soundfile as sf
@@ -33,6 +34,8 @@ class SearchResult:
     stem_path: Path
     artist: str | None = None
     song_title: str | None = None
+    match_start_seconds: float | None = None
+    match_duration_seconds: float | None = None
 
     @property
     def title(self) -> str:
@@ -47,6 +50,30 @@ class SearchResult:
 def _read_audio(data: bytes) -> tuple[np.ndarray, int]:
     samples, sample_rate = sf.read(BytesIO(data), dtype="float32", always_2d=True)
     return samples.T, sample_rate
+
+
+def crop_audio_bytes(data: bytes, start_seconds: float, duration_seconds: float = 15.0) -> bytes:
+    """Crop a saved WAV stem or mix to a synchronized query excerpt."""
+    samples, sample_rate = sf.read(BytesIO(data), dtype="float32", always_2d=True)
+    first = round(start_seconds * sample_rate)
+    last = first + round(duration_seconds * sample_rate)
+    if first < 0 or last > len(samples) + round(0.1 * sample_rate):
+        raise SearchError("The 15-second selection must fit inside the saved clip.")
+    output = BytesIO()
+    sf.write(output, samples[first:last], sample_rate, format="WAV", subtype="PCM_16")
+    return output.getvalue()
+
+
+def excerpt_file_bytes(path: Path, start_seconds: float, duration_seconds: float = 15.0) -> bytes:
+    """Decode the matching part of a saved mix or stem for result playback."""
+    samples, sample_rate = librosa.load(
+        str(path), sr=None, mono=False, offset=start_seconds, duration=duration_seconds,
+    )
+    if samples.size == 0:
+        raise SearchError("The matching audio window could not be played.")
+    output = BytesIO()
+    sf.write(output, samples.T, sample_rate, format="WAV", subtype="PCM_16")
+    return output.getvalue()
 
 
 def query_descriptors(mix_bytes: bytes, stem_bytes: bytes, stem: str) -> dict[str, np.ndarray]:
@@ -64,6 +91,29 @@ def query_descriptors(mix_bytes: bytes, stem_bytes: bytes, stem: str) -> dict[st
 
     facets = FacetPolicy().facets_for(stem)
     return {facet: result[facet] for facet in facets}
+
+
+def query_window_descriptors(mix_bytes: bytes, stem_bytes: bytes, stem: str,
+                             start_seconds: float, duration_seconds: float = 15.0
+                             ) -> dict[str, np.ndarray]:
+    """Use the same resample-then-window procedure as the saved window index."""
+    mix, mix_rate = _read_audio(mix_bytes)
+    isolated, stem_rate = _read_audio(stem_bytes)
+    mix_analysis = to_analysis(mix, mix_rate)
+    stem_analysis = to_analysis(isolated, stem_rate)
+    first = round(start_seconds * config.ANALYSIS_SR)
+    last = first + round(duration_seconds * config.ANALYSIS_SR)
+    if first < 0 or last > min(len(mix_analysis), len(stem_analysis)) + round(0.1 * config.ANALYSIS_SR):
+        raise SearchError("The 15-second selection must fit inside the saved clip.")
+    try:
+        vectors = FeatureExtractor().analyze_search_window(
+            mix_analysis[first:last], {stem: stem_analysis[first:last]},
+        )
+    except ValueError as exc:
+        raise SearchError(f"This 15-second selection has too few detectable beats: {exc}") from exc
+    if stem not in vectors:
+        raise SearchError(f"The {stem} stem is too quiet in this selection. Choose another window.")
+    return vectors[stem]
 
 class SimilarityIndex:
     """The saved raw embeddings and their playable audio files."""
@@ -172,6 +222,7 @@ class SimilarityIndex:
         upload: UploadedAudio | None = None,
         limit: int = 3,
         all_stems: bool = False,
+        distinct_songs: bool = False,
     ) -> list[SearchResult]:
         """Return playable matches from the selected stem type or every type."""
 
@@ -244,11 +295,15 @@ class SimilarityIndex:
         scores = np.mean(facet_scores, axis=0)
 
         results = []
+        seen_songs = set()
         for position in np.argsort(-scores, kind="stable"):
             if len(results) == limit or not np.isfinite(scores[position]):
                 break
             row = candidates.iloc[int(position)]
             dataset, track_id = str(row["dataset"]), str(row["track_id"])
+            song_key = (dataset, track_id)
+            if distinct_songs and song_key in seen_songs:
+                continue
             matched_stem = str(row["stem"])
             mix_path = self._mix_path(dataset, track_id)
             stem_path = self.data_root / "stems" / dataset / track_id / f"{matched_stem}.flac"
@@ -275,7 +330,12 @@ class SimilarityIndex:
                 source_name = (f"{track_id.partition('_')[2]}{mix_path.suffix}"
                                if dataset == "fma" else mix_path.name)
                 title, artist = song_identity(source_name, tagged_title, tagged_artist)
+            window_start = (float(row["window_start_seconds"])
+                            if "window_start_seconds" in row and
+                            pd.notna(row["window_start_seconds"]) else None)
             results.append(SearchResult(dataset, track_id, matched_stem,
                                         float(scores[position]), mix_path, stem_path,
-                                        artist, title))
+                                        artist, title, window_start,
+                                        15.0 if window_start is not None else None))
+            seen_songs.add(song_key)
         return results

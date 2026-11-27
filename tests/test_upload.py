@@ -187,6 +187,59 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(len(app.session_state["audio_uploads"]), 1)
         self.assertIsNotNone(upload.clip_bytes)
 
+    def test_fifteen_second_length_is_chosen_during_cropping(self) -> None:
+        app = AppTest.from_file(str(APP_PATH)).run()
+        app.get("file_uploader")[0].upload("song.wav", audio_bytes(31), "audio/wav").run()
+        upload = next(iter(app.session_state["audio_uploads"].values()))
+
+        self.assertEqual(app.radio[0].label, "Crop length")
+        app.radio[0].set_value(15).run()
+        self.assertTrue(any(button.label == "Save this 15-second crop" for button in app.button))
+        crop_key = next(key for key in app.session_state if key.startswith("crop_window_")
+                        and key.endswith("_15"))
+        app.session_state[crop_key] = {"start": 10.0}
+        app.run()
+        next(button for button in app.button if button.label == "Save this 15-second crop").click().run()
+
+        self.assertFalse(app.exception)
+        self.assertEqual(upload.clip_seconds, 15)
+        self.assertEqual(upload.clip_start_seconds, 10.0)
+        with sf.SoundFile(BytesIO(upload.clip_bytes)) as clip:
+            self.assertEqual(clip.frames, 15 * SAMPLE_RATE)
+            self.assertAlmostEqual(clip.read(1)[0], 10 / 32, places=3)
+        self.assertTrue(next(button for button in app.button if button.label == "Save song to disk").disabled)
+        self.assertFalse(any(radio.label == "Search excerpt" for radio in app.radio))
+        with TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(AudioUploadError, "30-second crop"):
+                save_uploaded_audio(upload, "Short query", directory=Path(temporary))
+
+    def test_exact_fifteen_second_upload_is_ready_for_separation(self) -> None:
+        app = AppTest.from_file(str(APP_PATH)).run()
+        app.get("file_uploader")[0].upload("short.wav", audio_bytes(15), "audio/wav").run()
+        upload = next(iter(app.session_state["audio_uploads"].values()))
+
+        self.assertFalse(app.exception)
+        self.assertEqual(app.radio[0].value, 15)
+        self.assertEqual(upload.clip_seconds, 15)
+        self.assertIsNotNone(upload.clip_bytes)
+        self.assertTrue(any(button.label.startswith("Separate into") for button in app.button))
+        self.assertTrue(next(button for button in app.button if button.label == "Save song to disk").disabled)
+
+    def test_switching_back_to_full_length_restores_exact_upload(self) -> None:
+        app = AppTest.from_file(str(APP_PATH)).run()
+        app.get("file_uploader")[0].upload("song.wav", audio_bytes(30), "audio/wav").run()
+        upload = next(iter(app.session_state["audio_uploads"].values()))
+        app.radio[0].set_value(15).run()
+        next(button for button in app.button if button.label == "Save this 15-second crop").click().run()
+        self.assertEqual(upload.clip_seconds, 15)
+
+        app.radio[0].set_value(30).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(upload.clip_seconds, 30)
+        with sf.SoundFile(BytesIO(upload.clip_bytes)) as clip:
+            self.assertEqual(clip.frames, 30 * SAMPLE_RATE)
+        self.assertFalse(next(button for button in app.button if button.label == "Save song to disk").disabled)
+
     def test_exact_mp3_is_accepted_and_short_audio_is_not(self) -> None:
         app = AppTest.from_file(str(APP_PATH)).run()
         app.get("file_uploader")[0].set_value(

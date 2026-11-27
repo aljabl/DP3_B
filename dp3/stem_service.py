@@ -30,7 +30,7 @@ def stem_names(model_name: str) -> tuple[str, ...]:
 def stem_cache_key(upload: UploadedAudio, model_name: str = config.SEPARATION_MODEL) -> str:
     """Identify the selected clip and model, regardless of its source filename."""
     if upload.clip_bytes is None:
-        raise ValueError("Save a 30-second clip before separating it.")
+        raise ValueError("Save a crop before separating it.")
     digest = sha256()
     stem_names(model_name)
     digest.update(model_name.encode("utf-8"))
@@ -70,7 +70,8 @@ def _existing_dataset_stems(upload: UploadedAudio, data_root: Path,
                             model_name: str) -> dict[str, bytes] | None:
     # Dataset stems describe the whole source file. Reuse them only when the
     # selected clip is the entire, byte-identical dataset source.
-    if upload.clip_start_seconds != 0 or abs(upload.duration_seconds - CLIP_SECONDS) > CLIP_TOLERANCE_SECONDS:
+    if (upload.clip_seconds != CLIP_SECONDS or upload.clip_start_seconds != 0
+            or abs(upload.duration_seconds - CLIP_SECONDS) > CLIP_TOLERANCE_SECONDS):
         return None
 
     filename = Path(upload.name).name
@@ -125,7 +126,7 @@ def _cached_model_stems(
         return ram_cache[key], "memory"
 
     stems = _read_disk_stems(data_root / "stems" / "uploads" / key,
-                             upload.duration_seconds, model_name)
+                             upload.clip_seconds, model_name)
     if stems is None:
         stems = _existing_dataset_stems(upload, data_root, model_name)
     if stems is not None:

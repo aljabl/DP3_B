@@ -49,6 +49,8 @@ def _saved_audio(
 
     if upload.clip_bytes is None:
         raise AudioUploadError("Save a 30-second crop before saving this song to disk.")
+    if upload.clip_seconds != CLIP_SECONDS:
+        raise AudioUploadError("Choose and save a 30-second crop before adding this song to the library.")
     if (
         upload.duration_seconds > CLIP_SECONDS + CLIP_TOLERANCE_SECONDS
         and upload.clip_start_seconds is None

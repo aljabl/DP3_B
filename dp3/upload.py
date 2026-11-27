@@ -21,7 +21,7 @@ ALAC_SUFFIXES = frozenset({".m4a", ".mp4", ".caf"})
 
 
 class AudioUploadError(ValueError):
-    """An uploaded file cannot be used as a 30-second audio clip."""
+    """An uploaded file cannot be used as the requested audio clip."""
 
 
 @dataclass
@@ -36,6 +36,7 @@ class UploadedAudio:
     playback_bytes: bytes | None = None
     artist: str | None = None
     title: str | None = None
+    clip_seconds: int = CLIP_SECONDS
 
     @property
     def duration_seconds(self) -> float:
@@ -236,7 +237,7 @@ def _decode_alac(upload: UploadedAudio, start_frame: int = 0,
                     if frame_count is not None and written == frame_count:
                         break
         if frame_count is not None and written != frame_count:
-            raise AudioUploadError("The full 30-second crop could not be decoded.")
+            raise AudioUploadError("The full crop could not be decoded.")
         if (frame_count is None and
                 abs(written - upload.frames) / upload.sample_rate > CLIP_TOLERANCE_SECONDS):
             raise AudioUploadError("The ALAC audio ended before its reported duration.")
@@ -258,12 +259,15 @@ def source_audio_for_playback(upload: UploadedAudio) -> tuple[bytes, str]:
     return upload.playback_bytes, "audio/wav"
 
 
-def crop_audio(upload: UploadedAudio, start_seconds: float) -> bytes:
-    """Return exactly 30 seconds of PCM WAV audio as bytes."""
-    clip_frames = CLIP_SECONDS * upload.sample_rate
+def crop_audio(upload: UploadedAudio, start_seconds: float,
+               duration_seconds: int = CLIP_SECONDS) -> bytes:
+    """Return the selected number of seconds of PCM WAV audio as bytes."""
+    if duration_seconds not in (15, CLIP_SECONDS):
+        raise AudioUploadError("Choose a 15- or 30-second crop.")
+    clip_frames = duration_seconds * upload.sample_rate
     max_start_frame = upload.frames - clip_frames
     if max_start_frame < 0:
-        raise AudioUploadError("The audio is shorter than 30 seconds.")
+        raise AudioUploadError(f"The audio is shorter than {duration_seconds} seconds.")
     if not 0 <= start_seconds <= max_start_frame / upload.sample_rate:
         raise AudioUploadError("The crop must fit within the uploaded audio.")
 
@@ -275,7 +279,7 @@ def crop_audio(upload: UploadedAudio, start_seconds: float) -> bytes:
             audio.seek(start_frame)
             samples = audio.read(clip_frames, dtype="float32", always_2d=True)
         if len(samples) != clip_frames:
-            raise AudioUploadError("The full 30-second crop could not be decoded.")
+            raise AudioUploadError(f"The full {duration_seconds}-second crop could not be decoded.")
 
         output = BytesIO()
         sf.write(output, samples, upload.sample_rate, format="WAV", subtype="PCM_16")
@@ -284,10 +288,12 @@ def crop_audio(upload: UploadedAudio, start_seconds: float) -> bytes:
         raise AudioUploadError("The crop could not be decoded as audio.") from exc
 
 
-def whole_clip_audio(upload: UploadedAudio) -> bytes:
-    """Convert an already 30-second upload to playable WAV bytes."""
-    if abs(upload.duration_seconds - CLIP_SECONDS) > CLIP_TOLERANCE_SECONDS:
-        raise AudioUploadError("This file needs a 30-second crop.")
+def whole_clip_audio(upload: UploadedAudio, duration_seconds: int = CLIP_SECONDS) -> bytes:
+    """Convert an already selected-length upload to playable WAV bytes."""
+    if duration_seconds not in (15, CLIP_SECONDS):
+        raise AudioUploadError("Choose a 15- or 30-second clip.")
+    if abs(upload.duration_seconds - duration_seconds) > CLIP_TOLERANCE_SECONDS:
+        raise AudioUploadError(f"This file needs a {duration_seconds}-second crop.")
     if Path(upload.name).suffix.lower() in ALAC_SUFFIXES:
         return _decode_alac(upload)
     try:

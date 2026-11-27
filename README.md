@@ -10,12 +10,11 @@ Install the interface dependency with `py -m pip install -r requirements-app.txt
 then start the app from this directory with `py stem_similarity_search.py`.
 On macOS or Linux, use `python3` in place of `py`.
 The interface keeps uploaded WAV, MP3, and ALAC files (`.m4a`, `.mp4`, or
-`.caf`) and their 30-second clips in session memory. Files within 0.1 seconds
-of 30 seconds are accepted as complete;
-shorter files cannot be cropped, and longer files require you to choose and
-save a 30-second crop. For longer songs, drag the fixed 30-second window across
-the full waveform to choose the segment, then save that crop. The player previews
-the selected segment before you separate or save the song.
+`.caf`) and their selected clips in session memory. Choose **15 seconds** or
+**30 seconds** during cropping, then drag that window across the full waveform
+and save the crop. Files within 0.1 seconds of the chosen length are accepted
+as complete. The player previews the selected segment before separation.
+15-second clips can be searched; 30-second clips can also be added to the library.
 Edit **Title for saved audio** to rename the song in the library. To keep it on
 disk, choose **Save song to disk**.
 The app reads an artist from the audio file's metadata when available and shows
@@ -45,6 +44,16 @@ results remain in session memory until the song is saved to disk.
 After separation, select a stem and search the saved embeddings. The app shows
 the three closest playable songs, using the beat-synchronous chroma and MFCC
 descriptors in `dp3/features.py`.
+For a 15-second crop, search compares its selected stem with overlapping
+15-second windows from each saved 30-second stem
+(every 5 seconds, plus the final window), ranks each song by its best window,
+and shows that window's timestamp and audio excerpt in the results.
+
+The first 15-second search needs a one-time window index. Build it in the app
+with **Build or resume 15-second index**, or run
+`python3 -m dp3.window_index` from this directory. The build resumes after an
+interruption and incorporates newly saved songs on a later run. For a large
+library, the command-line build is more reliable than leaving the browser open.
 
 ---
 

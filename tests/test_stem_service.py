@@ -9,7 +9,7 @@ import numpy as np
 import soundfile as sf
 
 from dp3.stem_service import STEM_NAMES, load_or_separate, stem_cache_key, stem_names
-from dp3.upload import inspect_audio, whole_clip_audio
+from dp3.upload import crop_audio, inspect_audio, whole_clip_audio
 
 
 SAMPLE_RATE = 8000
@@ -33,19 +33,41 @@ def write_stems(folder: Path, *, count: int = 6, model_name: str = "htdemucs_6s"
 class FakeSeparator:
     sample_rate = SAMPLE_RATE
 
-    def __init__(self, model_name: str = "htdemucs_6s", amplitude: float = 0.0):
+    def __init__(self, model_name: str = "htdemucs_6s", amplitude: float = 0.0,
+                 expected_seconds: int = 30):
         self.calls = 0
         self.names = stem_names(model_name)
         self.amplitude = amplitude
+        self.expected_seconds = expected_seconds
 
     def separate_array(self, audio, sample_rate):
         self.calls += 1
         assert sample_rate == SAMPLE_RATE
-        assert audio.shape == (1, 30 * SAMPLE_RATE)
+        assert audio.shape == (1, self.expected_seconds * SAMPLE_RATE)
         return {name: np.full_like(audio, self.amplitude) for name in self.names}, 0.0
 
 
 class StemServiceTests(unittest.TestCase):
+    def test_fifteen_second_crop_does_not_reuse_full_length_dataset_stems(self) -> None:
+        upload = make_upload()
+        upload.clip_bytes = crop_audio(upload, 5.0, 15)
+        upload.clip_start_seconds = 5.0
+        upload.clip_seconds = 15
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "audio" / "previews" / upload.name
+            source.parent.mkdir(parents=True)
+            source.write_bytes(upload.source_bytes)
+            write_stems(root / "stems" / "previews" / "song")
+            separator = FakeSeparator(expected_seconds=15)
+            stems, origin = load_or_separate(
+                upload, {}, lambda model: separator, data_root=root,
+            )
+            self.assertEqual(origin, "Demucs")
+            self.assertEqual(separator.calls, 1)
+            self.assertTrue(all(sf.info(BytesIO(stem)).frames == 15 * SAMPLE_RATE
+                                for stem in stems.values()))
+
     def test_disk_stems_are_loaded_into_ram_without_model(self) -> None:
         upload = make_upload()
         with TemporaryDirectory() as tmp:
