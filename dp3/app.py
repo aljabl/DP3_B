@@ -23,7 +23,6 @@ from dp3.upload import (
     crop_audio,
     inspect_audio,
     normalize_artist,
-    normalize_title_artist,
     source_audio_for_playback,
     whole_clip_audio,
 )
@@ -101,32 +100,20 @@ def _select_stem(clip_key: str, stem: str) -> None:
     st.session_state[f"selected_stem_{clip_key}"] = stem
 
 
-def _update_artist(upload: UploadedAudio, audio_id: str) -> None:
-    upload.artist = normalize_artist(st.session_state[f"save_artist_{audio_id}"])
-    title_key = f"save_title_{audio_id}"
-    current_title = st.session_state.get(title_key, upload.title or Path(upload.name).stem)
-    clean_title, _ = normalize_title_artist(current_title, upload.artist)
-    if clean_title != current_title:
-        upload.title = clean_title
-        st.session_state[title_key] = clean_title
-
-
-def _update_title(upload: UploadedAudio, audio_id: str) -> None:
-    title_key = f"save_title_{audio_id}"
-    raw_title = st.session_state[title_key].strip()
-    if not raw_title:
-        return
-    title, artist = normalize_title_artist(raw_title, upload.artist)
-    upload.title = title
-    upload.artist = artist
-    st.session_state[title_key] = title
-    st.session_state[f"save_artist_{audio_id}"] = artist or ""
-
-
 def display_title(upload: UploadedAudio, audio_id: str) -> str:
-    """Use the edited save title throughout the current session."""
-    edited = st.session_state.get(f"save_title_{audio_id}", "").strip()
-    return edited or upload.title or Path(upload.name).stem
+    """Use the edited title or source filename throughout the current session."""
+    return upload.title or Path(upload.name).stem
+
+
+def _update_song_metadata(upload: UploadedAudio, audio_id: str) -> None:
+    """Apply edits to the metadata used by both disk-save paths."""
+    title_key = f"song_title_{audio_id}"
+    artist_key = f"song_artist_{audio_id}"
+    title = st.session_state[title_key].strip()
+    upload.title = title or Path(upload.name).stem
+    if not title:
+        st.session_state[title_key] = upload.title
+    upload.artist = normalize_artist(st.session_state[artist_key])
 
 
 def _library_audio(upload: UploadedAudio, audio_id: str) -> tuple[bytes, str]:
@@ -221,10 +208,16 @@ def show_library(uploads: dict[str, UploadedAudio], selected_id: str | None) -> 
 
 def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
     """Render playback and return whether the selected crop is saved."""
-    title = escape(display_title(upload, audio_id))
-    artist = escape(upload.display_artist)
-    st.html(f'<div class="eyebrow">SONG</div><h1 class="panel-title">{title}</h1>'
-            f'<h2 class="artist-heading">{artist}</h2>')
+    title_key = f"song_title_{audio_id}"
+    artist_key = f"song_artist_{audio_id}"
+    st.session_state.setdefault(title_key, display_title(upload, audio_id))
+    st.session_state.setdefault(artist_key, upload.artist or "")
+    st.html('<div class="eyebrow">SONG</div>')
+    st.text_input("Song title", key=title_key, label_visibility="collapsed",
+                  on_change=_update_song_metadata, args=(upload, audio_id))
+    st.text_input("Artist", key=artist_key, label_visibility="collapsed",
+                  placeholder="Unknown Artist", on_change=_update_song_metadata,
+                  args=(upload, audio_id))
 
     clip_seconds = st.radio(
         "Crop length", (30, 15),
@@ -304,28 +297,6 @@ def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
              "The 6-stem model also provides guitar and piano.",
     )
     with st.container(key="save_song_action"):
-        title_key = f"save_title_{audio_id}"
-        artist_key = f"save_artist_{audio_id}"
-        if title_key not in st.session_state:
-            st.session_state[title_key] = upload.title or Path(upload.name).stem
-        if artist_key not in st.session_state:
-            st.session_state[artist_key] = upload.artist or ""
-        title_to_save = st.text_input(
-            "Title for saved audio",
-            key=title_key,
-            help="The title becomes the filename in data/audio/user_added.",
-            on_change=_update_title,
-            args=(upload, audio_id),
-            persist_state="session",
-        )
-        st.text_input(
-            "Artist for saved audio",
-            key=artist_key,
-            placeholder="Unknown Artist",
-            on_change=_update_artist,
-            args=(upload, audio_id),
-            persist_state="session",
-        )
         if st.button(
             "Save song to disk",
             key=f"save_song_{audio_id}",
@@ -339,7 +310,7 @@ def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
                 try:
                     stem_results = st.session_state.setdefault("stem_results", {})
                     saved_path = save_and_index_upload(
-                        upload, title_to_save, stem_results, get_separator,
+                        upload, display_title(upload, audio_id), stem_results, get_separator,
                         model_name=model_name,
                     )
                 except FileExistsError:

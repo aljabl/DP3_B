@@ -29,6 +29,26 @@ STYLE = """
   .eyebrow { color: #c6b3c5; font-size: .95rem; font-weight: 800; letter-spacing: .12em; }
   .panel-title { color: #f6edf4; font-size: 1.65rem; font-weight: 750; line-height: 1.15; margin: .2rem 0 .45rem; }
   .artist-heading { color: #c6b3c5; font-size: 1rem; font-weight: 600; margin: 0 0 .8rem; }
+  [class*="st-key-song_title_"] input,
+  [class*="st-key-song_artist_"] input {
+    background: transparent; box-shadow: none; border: 0;
+    border-radius: 0; color: #f6edf4; padding: .15rem .7rem;
+  }
+  [class*="st-key-song_title_"] input {
+    border-bottom: 1px solid transparent;
+    font-size: 1.65rem; font-weight: 750; line-height: 1.15;
+  }
+  [class*="st-key-song_artist_"] input {
+    border-bottom: 0; color: #c6b3c5; font-size: 1rem; font-weight: 600;
+  }
+  [class*="st-key-song_artist_"] input:hover,
+  [class*="st-key-song_artist_"] input:focus {
+    border-bottom: 0; box-shadow: none;
+  }
+  [class*="st-key-song_title_"] input:hover,
+  [class*="st-key-song_title_"] input:focus {
+    border-bottom-color: #f461af; box-shadow: none;
+  }
   .library-artist { font-size: .85rem; margin: -.2rem 0 .35rem; padding-left: .45rem; }
   .result-title { color: #f6edf4; font-size: 1.25rem; font-weight: 700; margin: 0 0 .2rem; }
   .st-key-song_panel .panel-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
