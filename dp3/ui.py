@@ -100,16 +100,16 @@ STYLE = """
     background: #251827; border-radius: 1rem;
     padding: .5rem 1rem; margin-bottom: .7rem;
   }
-  .st-key-save_song_action {
-    background: #251827; border: 1px solid #5b3d5a;
-    border-radius: .85rem; padding: .75rem; margin: .8rem 0;
-  }
-  .st-key-save_song_action [data-testid="stButton"] button {
+  .st-key-crop_actions { margin: .8rem 0; }
+  .st-key-crop_actions [data-testid="stButton"] button {
     background: #43233e; border: 1px solid #654665;
-    color: #f6edf4; font-weight: 750;
+    color: #f6edf4; font-weight: 750; min-height: 3rem;
   }
-  .st-key-save_song_action [data-testid="stButton"] button:hover {
+  .st-key-crop_actions [data-testid="stButton"] button:hover {
     background: #543049; border-color: #f461af; color: #f6edf4;
+  }
+  .st-key-crop_actions [data-testid="stCheckbox"] label {
+    color: #f6edf4; font-size: .85rem; line-height: 1.2;
   }
   .wave-player {
     display: flex; align-items: center; gap: .75rem;

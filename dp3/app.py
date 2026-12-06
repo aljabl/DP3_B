@@ -8,7 +8,8 @@ import streamlit as st
 
 from dp3 import config
 from dp3.crop_window import crop_window, format_crop_time, waveform_peaks
-from dp3.save_audio import save_and_index_upload
+from dp3.save_audio import (INVALID_TITLE_CHARS, save_and_index_upload,
+                            save_query_snippet_and_stems)
 from dp3.search import (SimilarityIndex, SearchResult, excerpt_file_bytes,
                         query_descriptors, query_window_descriptors)
 from dp3.stem_service import DATA_ROOT, load_or_separate, stem_cache_key, stem_names
@@ -114,6 +115,33 @@ def _update_song_metadata(upload: UploadedAudio, audio_id: str) -> None:
     if not title:
         st.session_state[title_key] = upload.title
     upload.artist = normalize_artist(st.session_state[artist_key])
+
+
+def _save_selected_snippet(
+    upload: UploadedAudio,
+    stem_results: dict[str, dict[str, bytes]],
+    model_name: str,
+) -> Path:
+    """Persist a query clip, indexing only library-length selections."""
+    if upload.clip_seconds == 15:
+        return save_query_snippet_and_stems(
+            upload, stem_results, get_separator, model_name=model_name,
+        )
+
+    raw_title = upload.title or Path(upload.name).stem
+    title = "".join(char for char in raw_title
+                    if char not in INVALID_TITLE_CHARS and ord(char) >= 32).strip(" .")
+    title = title[:160].rstrip(" .") or "Uploaded song"
+    try:
+        return save_and_index_upload(
+            upload, title, stem_results, get_separator, model_name=model_name,
+        )
+    except FileExistsError:
+        suffix = sha256(model_name.encode() + upload.clip_bytes).hexdigest()[:8]
+        return save_and_index_upload(
+            upload, f"{title}-{suffix}", stem_results, get_separator,
+            model_name=model_name,
+        )
 
 
 def _library_audio(upload: UploadedAudio, audio_id: str) -> tuple[bytes, str]:
@@ -281,12 +309,20 @@ def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
         st.caption(
             f"{clip_seconds}-second crop · {format_crop_time(start)}–{format_crop_time(start + clip_seconds)}"
         )
-        if st.button(f"Save this {clip_seconds}-second crop", key=f"save_crop_{audio_id}_{clip_seconds}",
-                     disabled=selected_crop_saved):
-            upload.clip_bytes = crop_preview
-            upload.clip_start_seconds = start
-            upload.clip_seconds = clip_seconds
-            st.rerun()
+    with st.container(key="crop_actions"):
+        crop_action, disk_option = st.columns([1.05, 1.45], gap="small", vertical_alignment="center")
+        with crop_action:
+            if st.button(f"Save this {clip_seconds}-second crop",
+                         key=f"save_crop_{audio_id}_{clip_seconds}",
+                         disabled=selected_crop_saved, use_container_width=True):
+                upload.clip_bytes = crop_preview
+                upload.clip_start_seconds = start
+                upload.clip_seconds = clip_seconds
+                st.rerun()
+        with disk_option:
+            st.checkbox("Save snippet and stems to disk",
+                        key=f"save_snippet_to_disk_{audio_id}",
+                        help="Save the selected clip and its separated stems when you click Separate into stems.")
 
     model_name = st.selectbox(
         "Demucs model",
@@ -296,31 +332,6 @@ def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
         help="The 4-stem model provides vocals, drums, bass, and other. "
              "The 6-stem model also provides guitar and piano.",
     )
-    with st.container(key="save_song_action"):
-        if st.button(
-            "Save song to disk",
-            key=f"save_song_{audio_id}",
-            disabled=not selected_crop_saved or clip_seconds != 30,
-            help=("Save a 30-second crop to add this song to the library."
-                  if clip_seconds == 15 else
-                  "Save the selected 30-second crop first." if not selected_crop_saved else None),
-            width="stretch",
-        ):
-            with st.spinner(f"Saving the song, separating {len(stem_names(model_name))} stems, and indexing them..."):
-                try:
-                    stem_results = st.session_state.setdefault("stem_results", {})
-                    saved_path = save_and_index_upload(
-                        upload, display_title(upload, audio_id), stem_results, get_separator,
-                        model_name=model_name,
-                    )
-                except FileExistsError:
-                    st.warning("A song with that title already exists in data/audio/user_added. Choose another title.")
-                except Exception as exc:
-                    st.error(f"Could not save and index this song: {exc}")
-                else:
-                    if upload.duration_seconds > CLIP_SECONDS and saved_path.suffix == ".wav":
-                        upload.clip_bytes = saved_path.read_bytes()
-                    st.success(f"Saved {saved_path.name}, its {len(stem_names(model_name))} stems, and its search entry.")
     return selected_crop_saved
 
 
@@ -373,21 +384,39 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
         clip_key = stem_cache_key(upload, model_name)
         stem_results: dict[str, dict[str, bytes]] = st.session_state.setdefault("stem_results", {})
         stems = stem_results.get(clip_key)
-        if stems is None:
-            if st.button(f"Separate into {len(stem_names(model_name))} stems",
+        save_to_disk = bool(st.session_state.get(f"save_snippet_to_disk_{audio_id}", False))
+        disk_saves: dict[str, str] = st.session_state.setdefault("disk_saved_clips", {})
+        needs_action = stems is None or (save_to_disk and clip_key not in disk_saves)
+        if needs_action:
+            label = (f"Separate into {len(stem_names(model_name))} stems"
+                     if stems is None else "Save separated snippet and stems")
+            if st.button(label,
                          key=f"separate_{audio_id}", use_container_width=True):
-                with st.spinner("Checking cached stems and running Demucs if needed..."):
+                with st.spinner("Separating and saving stems..." if save_to_disk
+                                else "Checking cached stems and running Demucs if needed..."):
                     try:
-                        load_or_separate(upload, stem_results,
-                                         get_separator,
-                                         model_name=model_name)
+                        if save_to_disk:
+                            saved_path = _save_selected_snippet(upload, stem_results, model_name)
+                            disk_saves[clip_key] = str(saved_path)
+                            st.session_state[f"disk_save_notice_{clip_key}"] = (
+                                f"Saved {upload.clip_seconds}-second snippet and "
+                                f"{len(stem_names(model_name))} stems to disk."
+                            )
+                        else:
+                            load_or_separate(upload, stem_results, get_separator,
+                                             model_name=model_name)
+                    except FileExistsError:
+                        st.error("This snippet is already saved. Rename the source file to save another copy.")
                     except Exception as exc:
-                        st.error(f"Could not separate this clip: {exc}")
+                        st.error(f"Could not separate or save this clip: {exc}")
                     else:
                         st.rerun()
-            return None, None, None
+            if stems is None:
+                return None, None, None
 
         st.html('<div class="separated-status">Separated ✓</div>')
+        if notice := st.session_state.pop(f"disk_save_notice_{clip_key}", None):
+            st.success(notice)
 
         selected_stem = show_stems(stems, clip_key)
         if selected_stem is None:

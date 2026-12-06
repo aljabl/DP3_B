@@ -13,7 +13,8 @@ import soundfile as sf
 from . import config
 from .facets import FacetPolicy
 from .features import FeatureExtractor, to_analysis
-from .stem_service import DATA_ROOT, load_or_separate, stem_cache_key, stem_names
+from .stem_service import (DATA_ROOT, _read_disk_stems, load_or_separate,
+                           stem_cache_key, stem_names)
 from .upload import (
     CLIP_SECONDS,
     CLIP_TOLERANCE_SECONDS,
@@ -193,4 +194,66 @@ def save_and_index_upload(
                 song_path.unlink(missing_ok=True)
             shutil.rmtree(stem_dir, ignore_errors=True)
         raise
+    ram_cache[stem_cache_key(upload, model_name)] = stems
+    return song_path
+
+
+def save_query_snippet_and_stems(
+    upload: UploadedAudio,
+    ram_cache: dict[str, dict[str, bytes]],
+    separator_factory,
+    *,
+    data_root: Path = DATA_ROOT,
+    model_name: str = config.SEPARATION_MODEL,
+) -> Path:
+    """Persist a 15-second query and its stems without adding it to the 30-second library."""
+    if upload.clip_bytes is None or upload.clip_seconds != 15:
+        raise AudioUploadError("Save a 15-second crop before saving its stems to disk.")
+
+    key = stem_cache_key(upload, model_name)
+    audio_dir = data_root / "audio" / "uploads"
+    stem_root = data_root / "stems" / "uploads"
+    song_path = audio_dir / f"{key}.wav"
+    stem_dir = stem_root / key
+    names = stem_names(model_name)
+    stems, _origin = load_or_separate(
+        upload, ram_cache, separator_factory, data_root=data_root,
+        model_name=model_name,
+    )
+    if set(stems) != set(names):
+        raise ValueError(f"The snippet must have all {len(names)} stems before it can be saved.")
+
+    if _read_disk_stems(stem_dir, upload.clip_seconds, model_name) is None:
+        stem_root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=f".{key}-", dir=stem_root) as temporary:
+            folder = Path(temporary)
+            for name in names:
+                audio, rate = _analysis_audio(stems[name])
+                sf.write(folder / f"{name}.flac", audio.T, rate, subtype="PCM_16")
+            if stem_dir.exists():
+                shutil.rmtree(stem_dir)
+            folder.rename(stem_dir)
+
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    if not song_path.exists():
+        temporary_song = audio_dir / f".{key}-{uuid4().hex}.wav"
+        try:
+            temporary_song.write_bytes(upload.clip_bytes)
+            temporary_song.replace(song_path)
+        finally:
+            temporary_song.unlink(missing_ok=True)
+    metadata_path = song_path.with_suffix(".json")
+    temporary_metadata = audio_dir / f".{key}-{uuid4().hex}.json"
+    try:
+        temporary_metadata.write_text(json.dumps({
+            "title": upload.title or Path(upload.name).stem,
+            "artist": normalize_artist(upload.artist),
+            "source_filename": upload.name,
+            "clip_start_seconds": upload.clip_start_seconds,
+            "clip_seconds": upload.clip_seconds,
+            "model_name": model_name,
+        }, ensure_ascii=False))
+        temporary_metadata.replace(metadata_path)
+    finally:
+        temporary_metadata.unlink(missing_ok=True)
     return song_path
