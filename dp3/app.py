@@ -8,6 +8,7 @@ import streamlit as st
 
 from dp3 import config
 from dp3.crop_window import crop_window, format_crop_time, waveform_peaks
+from dp3.graph import render_query_graph
 from dp3.save_audio import (INVALID_TITLE_CHARS, save_and_index_upload,
                             save_query_snippet_and_stems)
 from dp3.search import (SimilarityIndex, SearchResult, excerpt_file_bytes,
@@ -481,14 +482,67 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
                             index = (get_window_index(selected_stem, base_index)
                                      if search_seconds == 15 else get_similarity_index())
                             searches[search_key] = index.search(
-                                selected_stem, query, upload=upload, limit=3,
+                                selected_stem, query, upload=upload, limit=500,
                                 all_stems=all_stems,
-                                distinct_songs=search_seconds == 15,
+                                distinct_songs=True,
                             )
                         except Exception as exc:
                             st.error(f"Could not search this stem: {exc}")
         focus = (upload.clip_start_seconds or 0.0, 15.0) if search_seconds == 15 else None
         return selected_stem, searches.get(search_key), focus
+
+
+def show_result_card(number: int, result: SearchResult) -> None:
+    """Show one compact, playable match in the right-hand results window."""
+    with st.container(key=f"result_card_{number}"):
+        st.html(f'<h3 class="result-title">{number}. {escape(result.title)}</h3>'
+                f'<h4 class="artist-heading">{escape(result.display_artist)}</h4>')
+        st.caption(
+            f"{result.dataset.upper()} · {result.stem.capitalize()} stem · "
+            f"stem similarity score {result.similarity:.3f}"
+        )
+        matched_window = result.match_start_seconds is not None
+        if matched_window:
+            start = result.match_start_seconds
+            end = start + result.match_duration_seconds
+            st.caption(f"Best matching window in saved clip: "
+                       f"{format_crop_time(start)}–{format_crop_time(end)}")
+            mix_audio = excerpt_file_bytes(result.mix_path, start)
+            stem_audio = excerpt_file_bytes(result.stem_path, start)
+            mix_format = stem_format = "audio/wav"
+            st.write("Matching song excerpt")
+        else:
+            mix_audio = result.mix_path.read_bytes()
+            stem_audio = result.stem_path.read_bytes()
+            mix_format = "audio/mpeg" if result.mix_path.suffix.lower() == ".mp3" else "audio/wav"
+            stem_format = "audio/flac"
+            st.write("Full song")
+        st.html(
+            waveform_player_html(
+                mix_audio,
+                key=f"result_{number}_{result.dataset}_{result.track_id}_mix",
+                label=(f"{result.title} by {result.display_artist} matching excerpt"
+                       if matched_window else
+                       f"{result.title} by {result.display_artist} full song"),
+                mime_type=mix_format,
+                bars=24,
+                compact=True,
+            ),
+            unsafe_allow_javascript=True,
+        )
+        st.write(f"{result.stem.capitalize()} stem" + (" excerpt" if matched_window else ""))
+        st.html(
+            waveform_player_html(
+                stem_audio,
+                key=f"result_{number}_{result.dataset}_{result.track_id}_{result.stem}",
+                label=(f"{result.title} by {result.display_artist} {result.stem} "
+                       f"stem{' excerpt' if matched_window else ''}"),
+                mime_type=stem_format,
+                bars=24,
+                compact=True,
+            ),
+            unsafe_allow_javascript=True,
+        )
 
 
 def show_results_panel(
@@ -500,7 +554,6 @@ def show_results_panel(
     query_window: tuple[float, float] | None = None,
 ) -> None:
     with st.container(key="results_panel"):
-        st.html('<div class="map-note">Visual map coming soon</div>')
         title = escape(display_title(upload, audio_id)) if upload is not None and audio_id else ""
         heading = (
             f"Similar to: {title} - {selected_stem.capitalize()}"
@@ -519,54 +572,16 @@ def show_results_panel(
         if not results:
             st.warning("No playable matches were found in the saved index.")
             return
-        for number, result in enumerate(results, 1):
-            with st.container(key=f"result_card_{number}"):
-                st.html(f'<h3 class="result-title">{number}. {escape(result.title)}</h3>'
-                        f'<h4 class="artist-heading">{escape(result.display_artist)}</h4>')
-                st.caption(
-                    f"{result.dataset.upper()} · {result.stem.capitalize()} stem · "
-                    f"cosine similarity {result.similarity:.3f}"
-                )
-                matched_window = result.match_start_seconds is not None
-                if matched_window:
-                    start = result.match_start_seconds
-                    end = start + result.match_duration_seconds
-                    st.caption(f"Best matching window in saved clip: "
-                               f"{format_crop_time(start)}–{format_crop_time(end)}")
-                    mix_audio = excerpt_file_bytes(result.mix_path, start)
-                    stem_audio = excerpt_file_bytes(result.stem_path, start)
-                    mix_format = stem_format = "audio/wav"
-                    st.write("Matching song excerpt")
-                else:
-                    mix_audio = result.mix_path.read_bytes()
-                    stem_audio = result.stem_path.read_bytes()
-                    mix_format = "audio/mpeg" if result.mix_path.suffix.lower() == ".mp3" else "audio/wav"
-                    stem_format = "audio/flac"
-                    st.write("Full song")
-                st.html(
-                    waveform_player_html(
-                        mix_audio,
-                        key=f"result_{number}_{result.dataset}_{result.track_id}_mix",
-                        label=(f"{result.title} by {result.display_artist} matching excerpt"
-                               if matched_window else
-                               f"{result.title} by {result.display_artist} full song"),
-                        mime_type=mix_format,
-                        bars=48,
-                    ),
-                    unsafe_allow_javascript=True,
-                )
-                st.write(f"{result.stem.capitalize()} stem" + (" excerpt" if matched_window else ""))
-                st.html(
-                    waveform_player_html(
-                        stem_audio,
-                        key=f"result_{number}_{result.dataset}_{result.track_id}_{result.stem}",
-                        label=(f"{result.title} by {result.display_artist} {result.stem} "
-                               f"stem{' excerpt' if matched_window else ''}"),
-                        mime_type=stem_format,
-                        bars=48,
-                    ),
-                    unsafe_allow_javascript=True,
-                )
+        graph_column, matches_column = st.columns([4.4, 1.7], gap="small")
+        with graph_column:
+            st.html(render_query_graph(
+                display_title(upload, audio_id), upload.display_artist, selected_stem, results,
+            ))
+        with matches_column:
+            with st.container(key="top_matches_panel"):
+                st.html('<h3 class="top-matches-heading">Top 3 matches</h3>')
+                for number, result in enumerate(results[:3], 1):
+                    show_result_card(number, result)
 
 
 def main() -> None:
@@ -586,7 +601,7 @@ def main() -> None:
             show_results_panel(None)
         return
 
-    library, song, results = st.columns([1.05, 1.3, 3.0], gap=None)
+    library, song, results = st.columns([1.05, 1.3, 4.0], gap=None)
     with library:
         show_library(uploads, selected_id)
     with song:
