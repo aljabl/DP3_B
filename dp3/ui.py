@@ -29,6 +29,26 @@ STYLE = """
   .eyebrow { color: #c6b3c5; font-size: .95rem; font-weight: 800; letter-spacing: .12em; }
   .panel-title { color: #f6edf4; font-size: 1.65rem; font-weight: 750; line-height: 1.15; margin: .2rem 0 .45rem; }
   .artist-heading { color: #c6b3c5; font-size: 1rem; font-weight: 600; margin: 0 0 .8rem; }
+  [class*="st-key-song_title_"] input,
+  [class*="st-key-song_artist_"] input {
+    background: transparent; box-shadow: none; border: 0;
+    border-radius: 0; color: #f6edf4; padding: .15rem .7rem;
+  }
+  [class*="st-key-song_title_"] input {
+    border-bottom: 1px solid transparent;
+    font-size: 1.65rem; font-weight: 750; line-height: 1.15;
+  }
+  [class*="st-key-song_artist_"] input {
+    border-bottom: 0; color: #c6b3c5; font-size: 1rem; font-weight: 600;
+  }
+  [class*="st-key-song_artist_"] input:hover,
+  [class*="st-key-song_artist_"] input:focus {
+    border-bottom: 0; box-shadow: none;
+  }
+  [class*="st-key-song_title_"] input:hover,
+  [class*="st-key-song_title_"] input:focus {
+    border-bottom-color: #f461af; box-shadow: none;
+  }
   .library-artist { font-size: .85rem; margin: -.2rem 0 .35rem; padding-left: .45rem; }
   .result-title { color: #f6edf4; font-size: 1.25rem; font-weight: 700; margin: 0 0 .2rem; }
   .st-key-song_panel .panel-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -43,7 +63,6 @@ STYLE = """
   .stem-resize-handle:hover::after, .stem-resize-handle:focus-visible::after,
   .stem-resize-handle.is-dragging::after { background: #f461af; }
   .stem-resize-handle:focus-visible { outline: 2px solid #ff9dce; outline-offset: 2px; }
-  .map-note { color: #c9b6c8; font-size: .95rem; position: absolute; right: 2rem; top: 1.5rem; }
   .map-placeholder {
     border: 1.5px dashed #4d334d;
     border-radius: 1.45rem;
@@ -60,6 +79,81 @@ STYLE = """
   .orbit::before { border: 2px dashed #4d334d; }
   .orbit::after { inset: 1.45rem; border: 2px dashed #4d334d; }
   .orbit span { inset: 2.8rem; border: 2px solid #f461af; }
+  .similarity-graph {
+    margin: 0; padding: .8rem .5rem 1rem;
+    border: 1px solid #4d334d; border-radius: 1.2rem; background: #1c1420;
+    min-height: calc(100dvh - 11rem); box-sizing: border-box;
+    display: flex; flex-direction: column; justify-content: center;
+    overflow-x: auto;
+  }
+  .graph-heading {
+    color: #f6edf4; font-size: 1rem; font-weight: 750;
+    padding: .1rem .9rem .5rem;
+  }
+  .graph-canvas {
+    position: relative; width: 100%; min-width: 580px; max-width: 900px;
+    aspect-ratio: 1; margin: auto;
+  }
+  .graph-edge {
+    position: absolute; z-index: 1; height: 1px;
+    background: #956c9180; transform-origin: left center;
+  }
+  .graph-node {
+    position: absolute; z-index: 2; transform: translate(-50%, -50%);
+    display: flex; align-items: center; justify-content: center;
+    border-radius: 50%; box-sizing: border-box; padding: 0;
+  }
+  .graph-query-node {
+    width: 8%; height: 8%; flex-direction: column;
+    background: #f461af; border: 3px solid #ffb1d6; color: #1a1119;
+  }
+  .graph-match-node {
+    width: 1.4%; height: 1.4%; background: #d96ca8;
+    border: 1px solid #ffd2e7; color: #1a1119;
+    cursor: pointer; font-size: 0;
+  }
+  .graph-featured-node {
+    width: 3.2%; height: 3.2%; background: #f461af;
+    border: 2px solid #fff0f8; font-size: 12px; font-weight: 800;
+  }
+  .graph-dense .graph-match-node:not(.graph-featured-node) {
+    width: .35%; height: .35%; border: 0; background: #ff9bd0;
+  }
+  .graph-match-node:hover, .graph-match-node:focus-visible {
+    z-index: 5; background: #fff0f8; outline: 2px solid #f461af;
+    outline-offset: 2px;
+  }
+  .graph-match-node:hover::after, .graph-match-node:focus-visible::after {
+    content: attr(data-detail); position: absolute; top: calc(100% + 8px);
+    left: 50%; transform: translateX(-50%); width: 210px;
+    padding: .45rem .6rem; border: 1px solid #a66b99;
+    border-radius: .5rem; background: #251827; color: #f6edf4;
+    box-shadow: 0 6px 18px #0008; font-size: 12px; font-weight: 500;
+    line-height: 1.35; text-align: left; white-space: normal;
+  }
+  .graph-query-mark { font-size: 24px; line-height: 1; }
+  .graph-query-label { font-size: 10px; font-weight: 800; letter-spacing: .1em; }
+  .similarity-graph figcaption {
+    color: #c6b3c5; font-size: .78rem; text-align: center;
+    margin-top: .5rem; padding: 0 .6rem;
+  }
+  .st-key-top_matches_panel {
+    background: #1c1420; border: 1px solid #4d334d;
+    border-radius: 1.2rem; padding: .8rem; box-sizing: border-box;
+    max-height: calc(100dvh - 11rem); overflow-y: auto;
+  }
+  .st-key-top_matches_panel .result-title { font-size: 1rem; line-height: 1.2; }
+  .st-key-top_matches_panel .artist-heading { font-size: .8rem; margin-bottom: .4rem; }
+  .st-key-top_matches_panel [class*="st-key-result_card_"] {
+    border-top: 1px solid #483047; padding: .65rem .75rem;
+  }
+  .st-key-top_matches_panel .wave-player { min-height: 2.1rem; }
+  .st-key-top_matches_panel .wave-time { font-size: .72rem; }
+  .st-key-top_matches_panel [data-testid="stCaptionContainer"] { font-size: .74rem; }
+  .top-matches-heading {
+    color: #f6edf4; font-size: .95rem; font-weight: 750;
+    margin: 0 0 .45rem;
+  }
   .st-key-library_filter { margin: 1.1rem 0 1.2rem; }
   .st-key-library_filter input {
     background: #160f18; border: 1px solid #654665;
@@ -80,16 +174,16 @@ STYLE = """
     background: #251827; border-radius: 1rem;
     padding: .5rem 1rem; margin-bottom: .7rem;
   }
-  .st-key-save_song_action {
-    background: #251827; border: 1px solid #5b3d5a;
-    border-radius: .85rem; padding: .75rem; margin: .8rem 0;
-  }
-  .st-key-save_song_action [data-testid="stButton"] button {
+  .st-key-crop_actions { margin: .8rem 0; }
+  .st-key-crop_actions [data-testid="stButton"] button {
     background: #43233e; border: 1px solid #654665;
-    color: #f6edf4; font-weight: 750;
+    color: #f6edf4; font-weight: 750; min-height: 3rem;
   }
-  .st-key-save_song_action [data-testid="stButton"] button:hover {
+  .st-key-crop_actions [data-testid="stButton"] button:hover {
     background: #543049; border-color: #f461af; color: #f6edf4;
+  }
+  .st-key-crop_actions [data-testid="stCheckbox"] label {
+    color: #f6edf4; font-size: .85rem; line-height: 1.2;
   }
   .wave-player {
     display: flex; align-items: center; gap: .75rem;
@@ -257,7 +351,7 @@ EMPTY_MAP = """
 <div class="map-placeholder">
   <div class="orbit" aria-hidden="true"><span></span></div>
   <h3>Select a stem, then run a search</h3>
-  <p>Sounds similar to your chosen stem will appear here as a map.</p>
+  <p>Sounds similar to your chosen stem will appear here as a graph.</p>
 </div>
 """
 
@@ -282,8 +376,8 @@ STEM_PANE_RESIZER = """
   const heightKey = 'stem-pane-height';
   if (__OPEN_PANE__) sessionStorage.removeItem(widthKey);
   const snapWidth = 280;
-  const libraryFraction = 1.05 / 5.35;
-  const songFraction = 1.3 / 5.35;
+  const libraryFraction = 1.05 / 6.35;
+  const songFraction = 1.3 / 6.35;
   const storedWidth = sessionStorage.getItem(widthKey);
   const savedWidth = Number(storedWidth);
   let width = storedWidth !== null && Number.isFinite(savedWidth) && savedWidth >= 0

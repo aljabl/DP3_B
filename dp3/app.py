@@ -8,7 +8,9 @@ import streamlit as st
 
 from dp3 import config
 from dp3.crop_window import crop_window, format_crop_time, waveform_peaks
-from dp3.save_audio import save_and_index_upload
+from dp3.graph import render_query_graph
+from dp3.save_audio import (INVALID_TITLE_CHARS, save_and_index_upload,
+                            save_query_snippet_and_stems)
 from dp3.search import (SimilarityIndex, SearchResult, excerpt_file_bytes,
                         query_descriptors, query_window_descriptors)
 from dp3.stem_service import DATA_ROOT, load_or_separate, stem_cache_key, stem_names
@@ -23,7 +25,6 @@ from dp3.upload import (
     crop_audio,
     inspect_audio,
     normalize_artist,
-    normalize_title_artist,
     source_audio_for_playback,
     whole_clip_audio,
 )
@@ -101,32 +102,47 @@ def _select_stem(clip_key: str, stem: str) -> None:
     st.session_state[f"selected_stem_{clip_key}"] = stem
 
 
-def _update_artist(upload: UploadedAudio, audio_id: str) -> None:
-    upload.artist = normalize_artist(st.session_state[f"save_artist_{audio_id}"])
-    title_key = f"save_title_{audio_id}"
-    current_title = st.session_state.get(title_key, upload.title or Path(upload.name).stem)
-    clean_title, _ = normalize_title_artist(current_title, upload.artist)
-    if clean_title != current_title:
-        upload.title = clean_title
-        st.session_state[title_key] = clean_title
-
-
-def _update_title(upload: UploadedAudio, audio_id: str) -> None:
-    title_key = f"save_title_{audio_id}"
-    raw_title = st.session_state[title_key].strip()
-    if not raw_title:
-        return
-    title, artist = normalize_title_artist(raw_title, upload.artist)
-    upload.title = title
-    upload.artist = artist
-    st.session_state[title_key] = title
-    st.session_state[f"save_artist_{audio_id}"] = artist or ""
-
-
 def display_title(upload: UploadedAudio, audio_id: str) -> str:
-    """Use the edited save title throughout the current session."""
-    edited = st.session_state.get(f"save_title_{audio_id}", "").strip()
-    return edited or upload.title or Path(upload.name).stem
+    """Use the edited title or source filename throughout the current session."""
+    return upload.title or Path(upload.name).stem
+
+
+def _update_song_metadata(upload: UploadedAudio, audio_id: str) -> None:
+    """Apply edits to the metadata used by both disk-save paths."""
+    title_key = f"song_title_{audio_id}"
+    artist_key = f"song_artist_{audio_id}"
+    title = st.session_state[title_key].strip()
+    upload.title = title or Path(upload.name).stem
+    if not title:
+        st.session_state[title_key] = upload.title
+    upload.artist = normalize_artist(st.session_state[artist_key])
+
+
+def _save_selected_snippet(
+    upload: UploadedAudio,
+    stem_results: dict[str, dict[str, bytes]],
+    model_name: str,
+) -> Path:
+    """Persist a query clip, indexing only library-length selections."""
+    if upload.clip_seconds == 15:
+        return save_query_snippet_and_stems(
+            upload, stem_results, get_separator, model_name=model_name,
+        )
+
+    raw_title = upload.title or Path(upload.name).stem
+    title = "".join(char for char in raw_title
+                    if char not in INVALID_TITLE_CHARS and ord(char) >= 32).strip(" .")
+    title = title[:160].rstrip(" .") or "Uploaded song"
+    try:
+        return save_and_index_upload(
+            upload, title, stem_results, get_separator, model_name=model_name,
+        )
+    except FileExistsError:
+        suffix = sha256(model_name.encode() + upload.clip_bytes).hexdigest()[:8]
+        return save_and_index_upload(
+            upload, f"{title}-{suffix}", stem_results, get_separator,
+            model_name=model_name,
+        )
 
 
 def _library_audio(upload: UploadedAudio, audio_id: str) -> tuple[bytes, str]:
@@ -221,10 +237,16 @@ def show_library(uploads: dict[str, UploadedAudio], selected_id: str | None) -> 
 
 def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
     """Render playback and return whether the selected crop is saved."""
-    title = escape(display_title(upload, audio_id))
-    artist = escape(upload.display_artist)
-    st.html(f'<div class="eyebrow">SONG</div><h1 class="panel-title">{title}</h1>'
-            f'<h2 class="artist-heading">{artist}</h2>')
+    title_key = f"song_title_{audio_id}"
+    artist_key = f"song_artist_{audio_id}"
+    st.session_state.setdefault(title_key, display_title(upload, audio_id))
+    st.session_state.setdefault(artist_key, upload.artist or "")
+    st.html('<div class="eyebrow">SONG</div>')
+    st.text_input("Song title", key=title_key, label_visibility="collapsed",
+                  on_change=_update_song_metadata, args=(upload, audio_id))
+    st.text_input("Artist", key=artist_key, label_visibility="collapsed",
+                  placeholder="Unknown Artist", on_change=_update_song_metadata,
+                  args=(upload, audio_id))
 
     clip_seconds = st.radio(
         "Crop length", (30, 15),
@@ -288,12 +310,20 @@ def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
         st.caption(
             f"{clip_seconds}-second crop · {format_crop_time(start)}–{format_crop_time(start + clip_seconds)}"
         )
-        if st.button(f"Save this {clip_seconds}-second crop", key=f"save_crop_{audio_id}_{clip_seconds}",
-                     disabled=selected_crop_saved):
-            upload.clip_bytes = crop_preview
-            upload.clip_start_seconds = start
-            upload.clip_seconds = clip_seconds
-            st.rerun()
+    with st.container(key="crop_actions"):
+        crop_action, disk_option = st.columns([1.05, 1.45], gap="small", vertical_alignment="center")
+        with crop_action:
+            if st.button(f"Save this {clip_seconds}-second crop",
+                         key=f"save_crop_{audio_id}_{clip_seconds}",
+                         disabled=selected_crop_saved, use_container_width=True):
+                upload.clip_bytes = crop_preview
+                upload.clip_start_seconds = start
+                upload.clip_seconds = clip_seconds
+                st.rerun()
+        with disk_option:
+            st.checkbox("Save snippet and stems to disk",
+                        key=f"save_snippet_to_disk_{audio_id}",
+                        help="Save the selected clip and its separated stems when you click Separate into stems.")
 
     model_name = st.selectbox(
         "Demucs model",
@@ -303,53 +333,6 @@ def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
         help="The 4-stem model provides vocals, drums, bass, and other. "
              "The 6-stem model also provides guitar and piano.",
     )
-    with st.container(key="save_song_action"):
-        title_key = f"save_title_{audio_id}"
-        artist_key = f"save_artist_{audio_id}"
-        if title_key not in st.session_state:
-            st.session_state[title_key] = upload.title or Path(upload.name).stem
-        if artist_key not in st.session_state:
-            st.session_state[artist_key] = upload.artist or ""
-        title_to_save = st.text_input(
-            "Title for saved audio",
-            key=title_key,
-            help="The title becomes the filename in data/audio/user_added.",
-            on_change=_update_title,
-            args=(upload, audio_id),
-            persist_state="session",
-        )
-        st.text_input(
-            "Artist for saved audio",
-            key=artist_key,
-            placeholder="Unknown Artist",
-            on_change=_update_artist,
-            args=(upload, audio_id),
-            persist_state="session",
-        )
-        if st.button(
-            "Save song to disk",
-            key=f"save_song_{audio_id}",
-            disabled=not selected_crop_saved or clip_seconds != 30,
-            help=("Save a 30-second crop to add this song to the library."
-                  if clip_seconds == 15 else
-                  "Save the selected 30-second crop first." if not selected_crop_saved else None),
-            width="stretch",
-        ):
-            with st.spinner(f"Saving the song, separating {len(stem_names(model_name))} stems, and indexing them..."):
-                try:
-                    stem_results = st.session_state.setdefault("stem_results", {})
-                    saved_path = save_and_index_upload(
-                        upload, title_to_save, stem_results, get_separator,
-                        model_name=model_name,
-                    )
-                except FileExistsError:
-                    st.warning("A song with that title already exists in data/audio/user_added. Choose another title.")
-                except Exception as exc:
-                    st.error(f"Could not save and index this song: {exc}")
-                else:
-                    if upload.duration_seconds > CLIP_SECONDS and saved_path.suffix == ".wav":
-                        upload.clip_bytes = saved_path.read_bytes()
-                    st.success(f"Saved {saved_path.name}, its {len(stem_names(model_name))} stems, and its search entry.")
     return selected_crop_saved
 
 
@@ -402,21 +385,39 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
         clip_key = stem_cache_key(upload, model_name)
         stem_results: dict[str, dict[str, bytes]] = st.session_state.setdefault("stem_results", {})
         stems = stem_results.get(clip_key)
-        if stems is None:
-            if st.button(f"Separate into {len(stem_names(model_name))} stems",
+        save_to_disk = bool(st.session_state.get(f"save_snippet_to_disk_{audio_id}", False))
+        disk_saves: dict[str, str] = st.session_state.setdefault("disk_saved_clips", {})
+        needs_action = stems is None or (save_to_disk and clip_key not in disk_saves)
+        if needs_action:
+            label = (f"Separate into {len(stem_names(model_name))} stems"
+                     if stems is None else "Save separated snippet and stems")
+            if st.button(label,
                          key=f"separate_{audio_id}", use_container_width=True):
-                with st.spinner("Checking cached stems and running Demucs if needed..."):
+                with st.spinner("Separating and saving stems..." if save_to_disk
+                                else "Checking cached stems and running Demucs if needed..."):
                     try:
-                        load_or_separate(upload, stem_results,
-                                         get_separator,
-                                         model_name=model_name)
+                        if save_to_disk:
+                            saved_path = _save_selected_snippet(upload, stem_results, model_name)
+                            disk_saves[clip_key] = str(saved_path)
+                            st.session_state[f"disk_save_notice_{clip_key}"] = (
+                                f"Saved {upload.clip_seconds}-second snippet and "
+                                f"{len(stem_names(model_name))} stems to disk."
+                            )
+                        else:
+                            load_or_separate(upload, stem_results, get_separator,
+                                             model_name=model_name)
+                    except FileExistsError:
+                        st.error("This snippet is already saved. Rename the source file to save another copy.")
                     except Exception as exc:
-                        st.error(f"Could not separate this clip: {exc}")
+                        st.error(f"Could not separate or save this clip: {exc}")
                     else:
                         st.rerun()
-            return None, None, None
+            if stems is None:
+                return None, None, None
 
         st.html('<div class="separated-status">Separated ✓</div>')
+        if notice := st.session_state.pop(f"disk_save_notice_{clip_key}", None):
+            st.success(notice)
 
         selected_stem = show_stems(stems, clip_key)
         if selected_stem is None:
@@ -481,14 +482,67 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
                             index = (get_window_index(selected_stem, base_index)
                                      if search_seconds == 15 else get_similarity_index())
                             searches[search_key] = index.search(
-                                selected_stem, query, upload=upload, limit=3,
+                                selected_stem, query, upload=upload, limit=500,
                                 all_stems=all_stems,
-                                distinct_songs=search_seconds == 15,
+                                distinct_songs=True,
                             )
                         except Exception as exc:
                             st.error(f"Could not search this stem: {exc}")
         focus = (upload.clip_start_seconds or 0.0, 15.0) if search_seconds == 15 else None
         return selected_stem, searches.get(search_key), focus
+
+
+def show_result_card(number: int, result: SearchResult) -> None:
+    """Show one compact, playable match in the right-hand results window."""
+    with st.container(key=f"result_card_{number}"):
+        st.html(f'<h3 class="result-title">{number}. {escape(result.title)}</h3>'
+                f'<h4 class="artist-heading">{escape(result.display_artist)}</h4>')
+        st.caption(
+            f"{result.dataset.upper()} · {result.stem.capitalize()} stem · "
+            f"stem similarity score {result.similarity:.3f}"
+        )
+        matched_window = result.match_start_seconds is not None
+        if matched_window:
+            start = result.match_start_seconds
+            end = start + result.match_duration_seconds
+            st.caption(f"Best matching window in saved clip: "
+                       f"{format_crop_time(start)}–{format_crop_time(end)}")
+            mix_audio = excerpt_file_bytes(result.mix_path, start)
+            stem_audio = excerpt_file_bytes(result.stem_path, start)
+            mix_format = stem_format = "audio/wav"
+            st.write("Matching song excerpt")
+        else:
+            mix_audio = result.mix_path.read_bytes()
+            stem_audio = result.stem_path.read_bytes()
+            mix_format = "audio/mpeg" if result.mix_path.suffix.lower() == ".mp3" else "audio/wav"
+            stem_format = "audio/flac"
+            st.write("Full song")
+        st.html(
+            waveform_player_html(
+                mix_audio,
+                key=f"result_{number}_{result.dataset}_{result.track_id}_mix",
+                label=(f"{result.title} by {result.display_artist} matching excerpt"
+                       if matched_window else
+                       f"{result.title} by {result.display_artist} full song"),
+                mime_type=mix_format,
+                bars=24,
+                compact=True,
+            ),
+            unsafe_allow_javascript=True,
+        )
+        st.write(f"{result.stem.capitalize()} stem" + (" excerpt" if matched_window else ""))
+        st.html(
+            waveform_player_html(
+                stem_audio,
+                key=f"result_{number}_{result.dataset}_{result.track_id}_{result.stem}",
+                label=(f"{result.title} by {result.display_artist} {result.stem} "
+                       f"stem{' excerpt' if matched_window else ''}"),
+                mime_type=stem_format,
+                bars=24,
+                compact=True,
+            ),
+            unsafe_allow_javascript=True,
+        )
 
 
 def show_results_panel(
@@ -500,7 +554,6 @@ def show_results_panel(
     query_window: tuple[float, float] | None = None,
 ) -> None:
     with st.container(key="results_panel"):
-        st.html('<div class="map-note">Visual map coming soon</div>')
         title = escape(display_title(upload, audio_id)) if upload is not None and audio_id else ""
         heading = (
             f"Similar to: {title} - {selected_stem.capitalize()}"
@@ -519,54 +572,16 @@ def show_results_panel(
         if not results:
             st.warning("No playable matches were found in the saved index.")
             return
-        for number, result in enumerate(results, 1):
-            with st.container(key=f"result_card_{number}"):
-                st.html(f'<h3 class="result-title">{number}. {escape(result.title)}</h3>'
-                        f'<h4 class="artist-heading">{escape(result.display_artist)}</h4>')
-                st.caption(
-                    f"{result.dataset.upper()} · {result.stem.capitalize()} stem · "
-                    f"cosine similarity {result.similarity:.3f}"
-                )
-                matched_window = result.match_start_seconds is not None
-                if matched_window:
-                    start = result.match_start_seconds
-                    end = start + result.match_duration_seconds
-                    st.caption(f"Best matching window in saved clip: "
-                               f"{format_crop_time(start)}–{format_crop_time(end)}")
-                    mix_audio = excerpt_file_bytes(result.mix_path, start)
-                    stem_audio = excerpt_file_bytes(result.stem_path, start)
-                    mix_format = stem_format = "audio/wav"
-                    st.write("Matching song excerpt")
-                else:
-                    mix_audio = result.mix_path.read_bytes()
-                    stem_audio = result.stem_path.read_bytes()
-                    mix_format = "audio/mpeg" if result.mix_path.suffix.lower() == ".mp3" else "audio/wav"
-                    stem_format = "audio/flac"
-                    st.write("Full song")
-                st.html(
-                    waveform_player_html(
-                        mix_audio,
-                        key=f"result_{number}_{result.dataset}_{result.track_id}_mix",
-                        label=(f"{result.title} by {result.display_artist} matching excerpt"
-                               if matched_window else
-                               f"{result.title} by {result.display_artist} full song"),
-                        mime_type=mix_format,
-                        bars=48,
-                    ),
-                    unsafe_allow_javascript=True,
-                )
-                st.write(f"{result.stem.capitalize()} stem" + (" excerpt" if matched_window else ""))
-                st.html(
-                    waveform_player_html(
-                        stem_audio,
-                        key=f"result_{number}_{result.dataset}_{result.track_id}_{result.stem}",
-                        label=(f"{result.title} by {result.display_artist} {result.stem} "
-                               f"stem{' excerpt' if matched_window else ''}"),
-                        mime_type=stem_format,
-                        bars=48,
-                    ),
-                    unsafe_allow_javascript=True,
-                )
+        graph_column, matches_column = st.columns([4.4, 1.7], gap="small")
+        with graph_column:
+            st.html(render_query_graph(
+                display_title(upload, audio_id), upload.display_artist, selected_stem, results,
+            ))
+        with matches_column:
+            with st.container(key="top_matches_panel"):
+                st.html('<h3 class="top-matches-heading">Top 3 matches</h3>')
+                for number, result in enumerate(results[:3], 1):
+                    show_result_card(number, result)
 
 
 def main() -> None:
@@ -586,7 +601,7 @@ def main() -> None:
             show_results_panel(None)
         return
 
-    library, song, results = st.columns([1.05, 1.3, 3.0], gap=None)
+    library, song, results = st.columns([1.05, 1.3, 4.0], gap=None)
     with library:
         show_library(uploads, selected_id)
     with song:

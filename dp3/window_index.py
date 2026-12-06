@@ -42,6 +42,7 @@ def _songs(index: SimilarityIndex) -> list[tuple[str, str, tuple[str, ...]]]:
 
 
 def _connect(path: Path) -> sqlite3.Connection:
+    """Open the index for its resumable build, creating tables as needed."""
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
     connection.execute("PRAGMA journal_mode=WAL")
@@ -73,6 +74,14 @@ def _connect(path: Path) -> sqlite3.Connection:
     elif current[0] != INDEX_VERSION:
         connection.close()
         raise SearchError("The 15-second index format changed. Remove it and rebuild it.")
+    return connection
+
+
+def _read_connection(path: Path) -> sqlite3.Connection:
+    """Read a completed index without creating WAL or temporary disk files."""
+    connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+    connection.execute("PRAGMA query_only=ON")
+    connection.execute("PRAGMA temp_store=MEMORY")
     return connection
 
 
@@ -138,7 +147,7 @@ def index_progress(index: SimilarityIndex) -> tuple[int, int]:
     path = index.data_root / "index" / "windows_15.sqlite3"
     if not path.exists():
         return 0, len(songs)
-    with closing(_connect(path)) as connection:
+    with closing(_read_connection(path)) as connection:
         complete = set(connection.execute("SELECT dataset, track_id FROM completed"))
     return sum((dataset, track_id) in complete for dataset, track_id, _ in songs), len(songs)
 
@@ -147,7 +156,7 @@ def index_failure_count(index: SimilarityIndex) -> int:
     path = index.data_root / "index" / "windows_15.sqlite3"
     if not path.exists():
         return 0
-    with closing(_connect(path)) as connection:
+    with closing(_read_connection(path)) as connection:
         return connection.execute("SELECT COUNT(*) FROM failures").fetchone()[0]
 
 
@@ -211,7 +220,7 @@ def load_window_index(index: SimilarityIndex, stem: str) -> SimilarityIndex:
     if complete < total:
         raise SearchError(f"The 15-second index is incomplete ({complete}/{total} songs).")
     path = index.data_root / "index" / "windows_15.sqlite3"
-    with closing(_connect(path)) as connection:
+    with closing(_read_connection(path)) as connection:
         saved = connection.execute(
             "SELECT dataset, track_id, start_ms, timbre, rhythm "
             "FROM windows WHERE stem=? ORDER BY dataset, track_id, start_ms",
