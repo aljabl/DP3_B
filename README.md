@@ -41,9 +41,11 @@ For audio separation, the app checks its session memory and matching stems in
 `data/stems/` before running Demucs. Four-stem results are also cached under
 `data/stems/uploads/` so a later session can reuse the shared stems. Six-stem
 results remain in session memory until the song is saved to disk.
-After separation, select a stem and search the saved embeddings. The app shows
-the three closest playable songs, using the beat-synchronous chroma and MFCC
-descriptors in `dp3/features.py`.
+After separation, select a stem and search the saved embeddings. The app
+compares rhythm and timbre, plus melody when the query and candidate both have
+a detectable pitch sequence. Melody matches ordered intervals between notes,
+so the same phrase can match in a different key. Comparisons involving drums
+or stems with no detectable melody use rhythm and timbre.
 For a 15-second crop, search compares its selected stem with overlapping
 15-second windows from each saved 30-second stem
 (every 5 seconds, plus the final window), ranks each song by its best window,
@@ -54,6 +56,10 @@ with **Build or resume 15-second index**, or run
 `python3 -m dp3.window_index` from this directory. The build resumes after an
 interruption and incorporates newly saved songs on a later run. For a large
 library, the command-line build is more reliable than leaving the browser open.
+To add melody to an existing library, run `python3 build.py --stage table` to
+backfill 30-second descriptors from saved stems, then run
+`python3 -m dp3.window_index` to update the 15-second windows. Legacy entries
+can still be searched with rhythm and timbre before their melody is indexed.
 
 ---
 

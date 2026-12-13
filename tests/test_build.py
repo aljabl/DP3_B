@@ -17,6 +17,29 @@ from dp3.search import SimilarityIndex
 
 
 class BuildTests(unittest.TestCase):
+    def test_backfill_legacy_upload_preserves_nonmelodic_rows(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "features" / "user_added" / "saved-song"
+            folder.mkdir(parents=True)
+            path = folder / "vectors.npz"
+            timbre = np.ones((2, config.TIMBRE_DIM), dtype=np.float32)
+            np.savez_compressed(path, timbre=timbre, rhythm=np.ones((2, config.RHYTHM_DIM)))
+            (folder / "meta.json").write_text(json.dumps({"rows": [
+                {"stem": "bass", "row": 0}, {"stem": "drums", "row": 1},
+            ]}))
+            pattern = np.zeros(config.MELODY_DIM, dtype=np.float32)
+            pattern[0] = 42
+            extractor = SimpleNamespace(extract=lambda _: pattern)
+            with patch.object(build, "load_mono", return_value=np.zeros(1)) as load:
+                build.backfill_upload_melody(folder.parent, root / "stems" / "user_added", extractor)
+                build.backfill_upload_melody(folder.parent, root / "stems" / "user_added", extractor)
+            load.assert_called_once_with(root / "stems" / "user_added" / "saved-song" / "bass.flac")
+            with np.load(path) as upgraded:
+                np.testing.assert_array_equal(upgraded["timbre"], timbre)
+                np.testing.assert_array_equal(upgraded["melody"][0], pattern)
+                self.assertFalse(upgraded["melody"][1].any())
+
     def test_table_backfills_timbre_and_keeps_rows_aligned(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

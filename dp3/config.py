@@ -60,6 +60,12 @@ TIMBRE = "timbre"
 RHYTHM = "rhythm"
 MELODY = "melody"
 
+# One set of ordered pitch-interval patterns for each length.
+MELODY_PATTERN_LENGTHS = (2, 3, 4)
+MELODY_PATTERNS_PER_LENGTH = 128
+MELODY_DIM = len(MELODY_PATTERN_LENGTHS) * MELODY_PATTERNS_PER_LENGTH
+FACET_DIMENSIONS = {TIMBRE: TIMBRE_DIM, RHYTHM: RHYTHM_DIM, MELODY: MELODY_DIM}
+
 # Facets that define similarity for each stem type (drums are unpitched, so no melody).
 # To support a new stem such as piano, add it here.
 FACETS_BY_STEM = {
@@ -71,5 +77,4 @@ FACETS_BY_STEM = {
     "piano": (RHYTHM, TIMBRE, MELODY),
 }
 
-# Facets that have an extractor. Add MELODY when its extractor is ready.
-IMPLEMENTED_FACETS = (TIMBRE, RHYTHM)
+IMPLEMENTED_FACETS = (TIMBRE, RHYTHM, MELODY)

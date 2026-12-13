@@ -17,6 +17,7 @@ from .upload import (CLIP_SECONDS, CLIP_TOLERANCE_SECONDS, UploadedAudio,
                      source_matches_file)
 from .facets import FacetPolicy
 from . import config
+from .melody import melody_scores
 from .rhythm import RHYTHM_BLOCKS
 
 
@@ -115,6 +116,19 @@ def query_window_descriptors(mix_bytes: bytes, stem_bytes: bytes, stem: str,
         raise SearchError(f"The {stem} stem is too quiet in this selection. Choose another window.")
     return vectors[stem]
 
+
+def _saved_vectors(saved, policy: FacetPolicy) -> dict[str, np.ndarray]:
+    """Supply an empty melody block for indexes written before pitch extraction."""
+    vectors = {
+        facet: saved[facet] for facet in policy.indexed_facets()
+        if facet != config.MELODY or facet in saved.files
+    }
+    if config.MELODY in policy.indexed_facets() and config.MELODY not in vectors:
+        count = len(vectors[config.TIMBRE])
+        vectors[config.MELODY] = np.broadcast_to(np.float32(0), (count, config.MELODY_DIM))
+    return vectors
+
+
 class SimilarityIndex:
     """The saved raw embeddings and their playable audio files."""
 
@@ -144,7 +158,7 @@ class SimilarityIndex:
         try:
             rows = pd.read_csv(index_dir / "embeddings_index.csv", dtype={"track_id": str})
             with np.load(index_dir / "embeddings.npz", allow_pickle=False) as saved:
-                vectors = {facet: saved[facet] for facet in policy.indexed_facets()}
+                vectors = _saved_vectors(saved, policy)
 
         except (FileNotFoundError, KeyError) as exc:
             raise SearchError("The stem search index is missing. Run the table build stage first.") from exc
@@ -153,6 +167,8 @@ class SimilarityIndex:
         user_artists = {}
         user_titles = {}
         additions = []
+        extra_vectors = {facet: [] for facet in vectors}
+        offset = len(vectors[config.TIMBRE])
         user_features_dir = data_root / "features" / "user_added"
         indexed_ids = set(rows.loc[rows["dataset"] == "user_added", "track_id"].astype(str))
         for folder in sorted(user_features_dir.iterdir()) if user_features_dir.is_dir() else ():
@@ -167,13 +183,12 @@ class SimilarityIndex:
                 if not song_path.is_file():
                     continue
                 with np.load(folder / "vectors.npz", allow_pickle=False) as saved:
-                    extra = {facet: saved[facet] for facet in policy.indexed_facets()}
+                    extra = _saved_vectors(saved, policy)
                 count = len(next(iter(extra.values())))
                 if any(array.ndim != 2 or len(array) != count or
                        array.shape[1] != vectors[facet].shape[1]
                        for facet, array in extra.items()):
                     continue
-                offset = len(next(iter(vectors.values())))
                 entry_rows = []
                 for item in meta["rows"]:
                     local_row = int(item["row"])
@@ -194,7 +209,8 @@ class SimilarityIndex:
                 continue
             additions.extend(entry_rows)
             for facet in policy.indexed_facets():
-                vectors[facet] = np.concatenate((vectors[facet], extra[facet]))
+                extra_vectors[facet].append(extra[facet])
+            offset += count
             user_paths[folder.name] = song_path
             tagged_title, tagged_artist = ((None, None) if "title" in meta and "artist" in meta
                                            else song_tags_from_media(song_path))
@@ -204,6 +220,9 @@ class SimilarityIndex:
             )
         if additions:
             rows = pd.concat((rows, pd.DataFrame(additions)), ignore_index=True)
+        for facet, arrays in extra_vectors.items():
+            if arrays:
+                vectors[facet] = np.concatenate((vectors[facet], *arrays))
         return cls(rows, vectors, data_root, policy, user_paths, user_artists, user_titles)
 
     def _mix_path(self, dataset: str, track_id: str) -> Path | None:
@@ -232,6 +251,9 @@ class SimilarityIndex:
         except ValueError as exc:
             raise SearchError(str(exc)) from exc
 
+        compare_melody = (config.MELODY in facets and config.MELODY in self.vectors
+                          and config.MELODY in query)
+        facets = tuple(facet for facet in facets if facet != config.MELODY)
         if not facets:
             raise SearchError(f"No search facets are available for {stem} yet.")
 
@@ -242,8 +264,8 @@ class SimilarityIndex:
             scope = "stems" if all_stems else f"{stem} stems"
             raise SearchError(f"No indexed {scope} are available.")
         if all_stems:
-            # A future facet may not apply to every stem (for example melody
-            # on drums). Cross-stem searches use only their shared facets.
+            # Standardize the baseline on shared facets. Melody is evaluated
+            # separately for each pair that has detectable pitch patterns.
             facets = tuple(facet for facet in facets if all(
                 facet in self.policy.facets_for(candidate_stem)
                 for candidate_stem in candidates["stem"].unique()
@@ -251,13 +273,14 @@ class SimilarityIndex:
             if not facets:
                 raise SearchError("No search facets are shared by the indexed stem types.")
 
+        indexed_facets = (*facets, config.MELODY) if compare_melody else facets
         missing = [facet for facet in facets if facet not in query]
         if missing:
             raise SearchError(f"The query is missing: {', '.join(missing)}.")
 
         positions = candidates["row"].to_numpy(dtype=int)
         if (positions < 0).any() or any(
-            (positions >= len(self.vectors[facet])).any() for facet in facets
+            (positions >= len(self.vectors[facet])).any() for facet in indexed_facets
         ):
             raise SearchError("The saved search index has invalid row numbers.")
 
@@ -291,8 +314,22 @@ class SimilarityIndex:
                 score = np.where(np.any(values, axis=1), score, -np.inf)
             facet_scores.append(np.where(np.isfinite(score), score, -np.inf))
 
-        # Every implemented facet contributes exactly one equally weighted score.
+        # Promote shared pitch patterns without penalizing missing or unstable
+        # estimates. A perfect pattern match closes one third of the gap to 1.
         scores = np.mean(facet_scores, axis=0)
+        if compare_melody:
+            melody = np.asarray(query[config.MELODY], dtype=np.float32)
+            values = self.vectors[config.MELODY]
+            if melody.shape != (config.MELODY_DIM,) or values.shape[1:] != (config.MELODY_DIM,):
+                raise SearchError("The melody query does not match the saved index.")
+            if np.any(melody > 0):
+                pitch_scores = melody_scores(melody, values[positions])
+                voiced = np.isfinite(pitch_scores) & np.isfinite(scores)
+                if all_stems:
+                    eligible = {name for name in candidates["stem"].unique()
+                                if config.MELODY in self.policy.facets_for(name)}
+                    voiced &= candidates["stem"].isin(eligible).to_numpy()
+                scores[voiced] += (1 - scores[voiced]) * pitch_scores[voiced] / 3
 
         results = []
         seen_songs = set()

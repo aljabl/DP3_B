@@ -147,9 +147,10 @@ def save_and_index_upload(
             row["row"] = len(vectors[facets[0]])
             applicable = policy.facets_for(name)
             for facet in facets:
-                vector = (result[facet] if facet in applicable
-                          else np.zeros({config.TIMBRE: config.TIMBRE_DIM,
-                                         config.RHYTHM: config.RHYTHM_DIM}[facet]))
+                if facet not in applicable or (facet == config.MELODY and facet not in result):
+                    vector = np.zeros(config.FACET_DIMENSIONS[facet], dtype=np.float32)
+                else:
+                    vector = result[facet]
                 vectors[facet].append(np.asarray(vector, dtype=np.float32))
         rows.append(row)
     if not any(row["status"] == "ok" for row in rows):

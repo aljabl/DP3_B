@@ -12,6 +12,7 @@ import numpy as np
 
 from . import config
 from .facets import FacetPolicy
+from .melody import MelodyExtractor
 from .rhythm import RhythmExtractor
 
 
@@ -98,6 +99,7 @@ class FeatureExtractor:
         self.policy = policy or FacetPolicy()
         self.extractors = extractors if extractors is not None else {
             config.TIMBRE: TimbreExtractor(), config.RHYTHM: RhythmExtractor(),
+            config.MELODY: MelodyExtractor(),
         }
 
     def track_beats(self, mix:np.ndarray) -> tuple:

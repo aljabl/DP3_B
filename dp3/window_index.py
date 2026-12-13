@@ -19,6 +19,7 @@ from .search import SearchError, SimilarityIndex
 WINDOW_SECONDS = 15
 WINDOW_STEP_SECONDS = 5
 INDEX_VERSION = "search-windows-15-v1"
+FEATURE_VERSION = "ordered-pitch-1"
 
 
 def window_starts(duration: float) -> list[float]:
@@ -51,6 +52,7 @@ def _connect(path: Path) -> sqlite3.Connection:
         CREATE TABLE IF NOT EXISTS windows (
             dataset TEXT NOT NULL, track_id TEXT NOT NULL, stem TEXT NOT NULL,
             start_ms INTEGER NOT NULL, timbre BLOB NOT NULL, rhythm BLOB NOT NULL,
+            melody BLOB,
             PRIMARY KEY (dataset, track_id, stem, start_ms)
         )
     """)
@@ -74,6 +76,11 @@ def _connect(path: Path) -> sqlite3.Connection:
     elif current[0] != INDEX_VERSION:
         connection.close()
         raise SearchError("The 15-second index format changed. Remove it and rebuild it.")
+    # Leave existing windows playable while the resumable build adds melody.
+    with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if not _has_melody_column(connection):
+            connection.execute("ALTER TABLE windows ADD COLUMN melody BLOB")
     return connection
 
 
@@ -85,6 +92,10 @@ def _read_connection(path: Path) -> sqlite3.Connection:
     return connection
 
 
+def _has_melody_column(connection: sqlite3.Connection) -> bool:
+    return any(column[1] == "melody" for column in connection.execute("PRAGMA table_info(windows)"))
+
+
 def _paths(index: SimilarityIndex, dataset: str, track_id: str,
            stems: tuple[str, ...]) -> tuple[Path | None, dict[str, Path]]:
     return index._mix_path(dataset, track_id), {
@@ -94,7 +105,7 @@ def _paths(index: SimilarityIndex, dataset: str, track_id: str,
 
 
 def _signature(mix_path: Path | None, stem_paths: dict[str, Path]) -> str:
-    digest = sha256(INDEX_VERSION.encode())
+    digest = sha256(f"{INDEX_VERSION}:{FEATURE_VERSION}".encode())
     for path in (mix_path, *stem_paths.values()):
         if path is None or not path.is_file():
             digest.update(b"missing")
@@ -127,9 +138,11 @@ def _extract_song(mix_path: Path | None, stem_paths: dict[str, Path],
         for stem, facets in vectors.items():
             if not all(facet in facets for facet in (config.TIMBRE, config.RHYTHM)):
                 continue
+            melody = facets.get(config.MELODY)
             output.append((stem, round(start * 1000),
                            np.asarray(facets[config.TIMBRE], dtype="<f4").tobytes(),
-                           np.asarray(facets[config.RHYTHM], dtype="<f4").tobytes()))
+                           np.asarray(facets[config.RHYTHM], dtype="<f4").tobytes(),
+                           np.asarray(melody, dtype="<f4").tobytes() if melody is not None else None))
     return output
 
 
@@ -190,7 +203,8 @@ def build_window_index(index: SimilarityIndex, *, limit: int | None = None, work
                     connection.execute("DELETE FROM windows WHERE dataset=? AND track_id=?",
                                        (dataset, track_id))
                     connection.executemany(
-                        "INSERT INTO windows VALUES (?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO windows (dataset, track_id, stem, start_ms, timbre, rhythm, melody) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
                         ((dataset, track_id, *window) for window in windows),
                     )
                     connection.execute(
@@ -211,7 +225,7 @@ def build_window_index(index: SimilarityIndex, *, limit: int | None = None, work
         else:
             with ProcessPoolExecutor(max_workers=workers) as pool:
                 save_results(pool.map(_extract_task, pending))
-    return index_progress(index)
+    return completed_before + len(pending), len(songs)
 
 
 def load_window_index(index: SimilarityIndex, stem: str) -> SimilarityIndex:
@@ -221,8 +235,9 @@ def load_window_index(index: SimilarityIndex, stem: str) -> SimilarityIndex:
         raise SearchError(f"The 15-second index is incomplete ({complete}/{total} songs).")
     path = index.data_root / "index" / "windows_15.sqlite3"
     with closing(_read_connection(path)) as connection:
+        melody_column = "melody" if _has_melody_column(connection) else "NULL"
         saved = connection.execute(
-            "SELECT dataset, track_id, start_ms, timbre, rhythm "
+            f"SELECT dataset, track_id, start_ms, timbre, rhythm, {melody_column} "
             "FROM windows WHERE stem=? ORDER BY dataset, track_id, start_ms",
             (stem,),
         ).fetchall()
@@ -231,12 +246,17 @@ def load_window_index(index: SimilarityIndex, stem: str) -> SimilarityIndex:
     rows = pd.DataFrame([
         {"dataset": dataset, "track_id": track_id, "stem": stem, "status": "ok",
          "row": number, "window_start_seconds": start_ms / 1000}
-        for number, (dataset, track_id, start_ms, _, _) in enumerate(saved)
+        for number, (dataset, track_id, start_ms, *_) in enumerate(saved)
     ])
     vectors = {
         config.TIMBRE: np.stack([np.frombuffer(item[3], dtype="<f4") for item in saved]),
         config.RHYTHM: np.stack([np.frombuffer(item[4], dtype="<f4") for item in saved]),
     }
+    if any(item[5] is not None for item in saved):
+        empty = np.zeros(config.MELODY_DIM, dtype=np.float32)
+        vectors[config.MELODY] = np.stack([
+            np.frombuffer(item[5], dtype="<f4") if item[5] is not None else empty for item in saved
+        ])
     user_paths = {track_id: source for (dataset, track_id), source in index.source_paths.items()
                   if dataset == "user_added"}
     return SimilarityIndex(rows, vectors, index.data_root, index.policy,

@@ -8,7 +8,9 @@ simply be started again.
 """
 
 import argparse
+import json
 import os
+from tempfile import TemporaryDirectory
 import time
 import traceback
 import numpy as np
@@ -158,6 +160,8 @@ def backfill_facets(cache: FeatureCache, stems_cache: StemCache,
     additions = {}
     for stem, facets in missing.items():
         if stem not in paths:
+            if facets == (config.MELODY,):
+                continue
             raise FileNotFoundError(f"saved {stem} stem is missing for {track_id}")
         audio = loaded_audio.get(stem)
         if audio is None:
@@ -170,8 +174,41 @@ def backfill_facets(cache: FeatureCache, stems_cache: StemCache,
     metadata = ({"meter_beats": rhythm_context.meter_beats,
                  "meter_confidence": rhythm_context.meter_confidence}
                 if rhythm_context else None)
-    cache.add_facets(track_id, additions, metadata)
-    print(f"backfilled {track_id} ({', '.join(sorted(missing))})")
+    if additions:
+        cache.add_facets(track_id, additions, metadata)
+        print(f"backfilled {track_id} ({', '.join(sorted(additions))})")
+
+
+def backfill_upload_melody(features_dir: Path, stems_dir: Path, extractor) -> None:
+    """Upgrade the separately stored vectors of previously saved library uploads."""
+    policy = FacetPolicy()
+    for folder in sorted(features_dir.iterdir()):
+        path = folder / "vectors.npz"
+        if folder.name.startswith(".") or not path.is_file():
+            continue
+        try:
+            with np.load(path, allow_pickle=False) as saved:
+                if config.MELODY in saved.files:
+                    continue
+                vectors = {facet: saved[facet] for facet in saved.files}
+            rows = json.loads((folder / "meta.json").read_text())["rows"]
+            melody = np.zeros((len(vectors[config.TIMBRE]), config.MELODY_DIM), dtype=np.float32)
+            for row in rows:
+                stem = row["stem"]
+                position = int(row["row"])
+                if position < 0 or config.MELODY not in policy.facets_for(stem):
+                    continue
+                audio = load_mono(stems_dir / folder.name / f"{stem}.flac")
+                melody[position] = extractor.extract(audio)
+        except (OSError, ValueError, KeyError, IndexError) as exc:
+            print(f"melody: could not backfill upload {folder.name}: {exc}")
+            continue
+        vectors[config.MELODY] = melody
+        with TemporaryDirectory(prefix=".melody-", dir=folder) as directory:
+            temporary = Path(directory) / path.name
+            np.savez_compressed(temporary, **vectors)
+            temporary.replace(path)
+
 
 def stage_table():
     """Collect the pooled vectors of every dataset under data/features into one table:
@@ -192,6 +229,8 @@ def stage_table():
         cache = FeatureCache(dataset_dir)
         stems_cache = StemCache(config.stems_dir(dataset_dir.name))
         extractor = FeatureExtractor()
+        if dataset_dir.name == "user_added":
+            backfill_upload_melody(dataset_dir, stems_cache.root, extractor.extractors[config.MELODY])
 
         for track_id in cache.keys():
             backfill_facets(cache, stems_cache, extractor, track_id)
@@ -208,7 +247,8 @@ def stage_table():
                        "meter_confidence": result.get("meter_confidence", 0.0)}
                 if s["status"] == "ok":
                     applicable = policy.facets_for(stem)
-                    missing = [facet for facet in applicable if facet not in s]
+                    missing = [facet for facet in applicable
+                               if facet != config.MELODY and facet not in s]
                     if missing:
                         raise RuntimeError(
                             f"{dataset_dir.name}/{track_id}/{stem} lacks {', '.join(missing)}; "
@@ -218,7 +258,7 @@ def stage_table():
                     chroma.append(s["chroma"])
                     mfcc.append(s["mfcc"])
                     for facet in facets:
-                        facet_vectors[facet].append(s[facet] if facet in applicable else None)
+                        facet_vectors[facet].append(s.get(facet) if facet in applicable else None)
 
                 rows.append(row)
 
@@ -229,10 +269,7 @@ def stage_table():
     }
     for facet, vectors in facet_vectors.items():
         first = next((vector for vector in vectors if vector is not None), None)
-        empty_dimensions = {config.TIMBRE: config.TIMBRE_DIM, config.RHYTHM: config.RHYTHM_DIM}
-        dimension = len(first) if first is not None else empty_dimensions.get(facet)
-        if dimension is None:
-            raise RuntimeError(f"Cannot build an empty {facet} index without a known dimension")
+        dimension = len(first) if first is not None else config.FACET_DIMENSIONS[facet]
         arrays[facet] = (np.stack([vector if vector is not None else np.zeros(dimension, np.float32)
                                    for vector in vectors]) if vectors else np.empty((0, dimension), np.float32))
     csv_tmp = config.INDEX_DIR / "embeddings_index.csv.tmp"

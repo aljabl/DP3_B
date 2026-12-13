@@ -92,10 +92,13 @@ class SaveAudioTests(unittest.TestCase):
 
         class Extractor:
             def analyze(self, mix, stems):
+                melody = np.zeros(config.MELODY_DIM, np.float32)
+                melody[0] = 7
                 return {"stems": {
                     name: {"status": "ok", "rms_db": -2.0,
                            "timbre": np.full(config.TIMBRE_DIM, 2, np.float32),
-                           "rhythm": np.full(config.RHYTHM_DIM, 2, np.float32)}
+                           "rhythm": np.full(config.RHYTHM_DIM, 2, np.float32),
+                           "melody": melody}
                     for name in stems
                 }}
 
@@ -124,6 +127,10 @@ class SaveAudioTests(unittest.TestCase):
             features_dir = root / "features" / "user_added" / track_id
             self.assertTrue((features_dir / "meta.json").is_file())
             self.assertTrue((features_dir / "vectors.npz").is_file())
+            bass_row = rows.loc[rows["stem"] == "bass", "row"].iloc[0]
+            drums_row = rows.loc[rows["stem"] == "drums", "row"].iloc[0]
+            self.assertEqual(index.vectors["melody"][bass_row, 0], 7)
+            self.assertFalse(index.vectors["melody"][drums_row].any())
             self.assertEqual(json.loads((features_dir / "meta.json").read_text())["artist"],
                              "Four Stem Artist")
             self.assertEqual(json.loads((features_dir / "meta.json").read_text())["title"],
