@@ -11,15 +11,16 @@ import unittest
 import numpy as np
 import pandas as pd
 import soundfile as sf
+from streamlit.testing.v1 import AppTest
 
 from dp3 import config
 from dp3.search import SimilarityIndex, crop_audio_bytes, excerpt_file_bytes
 from dp3.window_index import build_window_index, index_progress, load_window_index, window_starts
 
 
-def _wav(amplitude: float, seconds: int = 30) -> bytes:
+def _wav(amplitude: float, seconds: float = 30) -> bytes:
     output = BytesIO()
-    sf.write(output, np.full(seconds * 8000, amplitude, np.float32), 8000, format="WAV")
+    sf.write(output, np.full(round(seconds * 8000), amplitude, np.float32), 8000, format="WAV")
     return output.getvalue()
 
 
@@ -27,6 +28,8 @@ class WindowIndexTests(unittest.TestCase):
     def test_overlapping_windows_cover_both_ends(self) -> None:
         self.assertEqual(window_starts(30), [0.0, 5.0, 10.0, 15.0])
         self.assertEqual(window_starts(29.9), [0.0, 5.0, 10.0, 14.9])
+        self.assertEqual(window_starts(62, 30), [0.0, 15.0, 30.0, 32.0])
+        self.assertEqual(window_starts(60, 30), [0.0, 15.0, 30.0])
 
     def test_index_resumes_and_returns_best_window_per_song(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -46,7 +49,7 @@ class WindowIndexTests(unittest.TestCase):
                 "rhythm": np.zeros((2, 2), np.float32),
             }, root)
 
-            def fake_extract(mix_path, stem_paths, extractor):
+            def fake_extract(mix_path, stem_paths, extractor, seconds):
                 values = (([0, 1], [10, 0]) if mix_path.stem == "A"
                           else ([8, 0], [0, 1]))
                 melody = np.zeros(config.MELODY_DIM, dtype="<f4")
@@ -88,6 +91,78 @@ class WindowIndexTests(unittest.TestCase):
                 self.assertEqual(build_window_index(base), (2, 2))
             updated = load_window_index(base, "guitar")
             np.testing.assert_array_equal(updated.vectors["melody"][:, 0], [10, 10, 20, 20])
+
+    def test_30_second_window_index_resumes_and_records_match_duration(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = []
+            for number, track in enumerate(("A", "B")):
+                mix = root / "audio" / "harmonix" / f"{track}.wav"
+                mix.parent.mkdir(parents=True, exist_ok=True)
+                mix.write_bytes(_wav(0.1, 62))
+                stem = root / "stems" / "harmonix" / track / "guitar.flac"
+                stem.parent.mkdir(parents=True, exist_ok=True)
+                sf.write(stem, np.zeros(62 * 8000), 8000)
+                rows.append({"dataset": "harmonix", "track_id": track, "stem": "guitar",
+                             "status": "ok", "row": number})
+            index = SimilarityIndex(pd.DataFrame(rows), {}, root)
+
+            def extract(mix_path, stem_paths, extractor, seconds):
+                self.assertEqual(seconds, 30)
+                rows = []
+                for start in window_starts(62, seconds):
+                    match = mix_path.stem == "A" and start == 32.0
+                    vector = np.asarray([10, 0] if match else [0, 2], dtype="<f4").tobytes()
+                    rows.append(("guitar", round(start * 1000), vector, vector, None))
+                return rows
+
+            with patch("dp3.window_index._extract_song", side_effect=extract) as mocked:
+                self.assertEqual(build_window_index(index, seconds=30, limit=1), (1, 2))
+                self.assertEqual(index_progress(index, 30), (1, 2))
+                self.assertEqual(build_window_index(index, seconds=30), (2, 2))
+                self.assertEqual(build_window_index(index, seconds=30), (2, 2))
+                self.assertEqual(mocked.call_count, 2)
+            self.assertFalse((root / "index" / "windows_15.sqlite3").exists())
+
+            windows = load_window_index(index, None, 30)
+            query = {facet: np.asarray([10, 0], np.float32) for facet in ("timbre", "rhythm")}
+            match = windows.search("guitar", query, all_stems=True, distinct_songs=True)[0]
+            self.assertEqual(match.track_id, "A")
+            self.assertEqual(match.match_start_seconds, 32.0)
+            self.assertEqual(match.match_duration_seconds, 30.0)
+
+    def test_short_results_play_and_long_results_need_an_allowance(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "source.wav"
+            path.write_bytes(_wav(0.2, 90))
+            short = Path(tmp) / "short.wav"
+            short.write_bytes(_wav(0.2, 30))
+            padded = Path(tmp) / "padded.wav"
+            padded.write_bytes(_wav(0.2, 30.05))
+            script = f"""
+from pathlib import Path
+from dp3.app import show_result_card
+from dp3.search import SearchResult
+path = Path({str(path)!r})
+short = Path({str(short)!r})
+padded = Path({str(padded)!r})
+show_result_card(1, SearchResult('harmonix', 'test', 'vocals', 0.9, path, path))
+show_result_card(2, SearchResult('user_added', 'test', 'vocals', 0.9, path, path))
+show_result_card(3, SearchResult('harmonix', 'cleared', 'vocals', 0.9, path, path,
+                                match_start_seconds=45.0, match_duration_seconds=30.0))
+show_result_card(4, SearchResult('previews', 'short', 'vocals', 0.9, short, short))
+show_result_card(5, SearchResult('fma', 'padded', 'vocals', 0.9, padded, short,
+                                match_start_seconds=0.0, match_duration_seconds=30.0))
+show_result_card(6, SearchResult('harmonix', 'long-stem', 'vocals', 0.9, short, path))
+"""
+            with (patch.dict(config.RESULT_EXCERPT_SECONDS_BY_TRACK, {("harmonix", "cleared"): 12}),
+                  patch("dp3.app.waveform_player_html", return_value="<div></div>") as player):
+                app = AppTest.from_string(script).run()
+            self.assertFalse(app.exception)
+            captions = [caption.value for caption in app.caption]
+            self.assertEqual(captions.count("Playback unavailable for this result."), 2)
+            durations = [sf.info(BytesIO(call.args[0])).duration for call in player.call_args_list]
+            self.assertEqual(durations, [30.0, 30.0, 12.0, 12.0, 30.0, 30.0, 30.0, 30.0])
 
     def test_query_and_result_excerpts_are_fifteen_seconds(self) -> None:
         source = _wav(0.2)

@@ -48,6 +48,26 @@ class SearchResult:
     def display_artist(self) -> str:
         return self.artist or "Unknown Artist"
 
+    @property
+    def excerpt_seconds(self) -> float:
+        allowance = config.RESULT_EXCERPT_SECONDS_BY_TRACK.get(
+            (self.dataset, self.track_id),
+            config.RESULT_EXCERPT_SECONDS_BY_DATASET.get(self.dataset),
+        )
+        limit = config.RESULT_EXCERPT_MAX_SECONDS
+        if allowance is None:
+            # Short stored clips can play by default. Allow encoder padding in
+            # the stored files while keeping the returned audio within the cap.
+            try:
+                short = all(0 < sf.info(path).duration <= limit + CLIP_TOLERANCE_SECONDS
+                            for path in (self.mix_path, self.stem_path))
+            except (OSError, sf.SoundFileError):
+                short = False
+            allowance = limit if short else 0
+        if not allowance > 0:
+            return 0.0
+        return min(allowance, limit, self.match_duration_seconds or limit)
+
 
 def _read_audio(data: bytes) -> tuple[np.ndarray, int]:
     samples, sample_rate = sf.read(BytesIO(data), dtype="float32", always_2d=True)
@@ -68,9 +88,13 @@ def crop_audio_bytes(data: bytes, start_seconds: float, duration_seconds: float 
 
 def excerpt_file_bytes(path: Path, start_seconds: float, duration_seconds: float = 15.0) -> bytes:
     """Decode the matching part of a saved mix or stem for result playback."""
+    if (not np.isfinite(start_seconds) or start_seconds < 0
+            or not np.isfinite(duration_seconds) or duration_seconds <= 0):
+        raise SearchError("The result has an invalid audio excerpt.")
     samples, sample_rate = librosa.load(
         str(path), sr=None, mono=False, offset=start_seconds, duration=duration_seconds,
     )
+    samples = samples[..., :int(duration_seconds * sample_rate)]
     if samples.size == 0:
         raise SearchError("The matching audio window could not be played.")
     output = BytesIO()
@@ -106,13 +130,13 @@ def query_window_descriptors(mix_bytes: bytes, stem_bytes: bytes, stem: str,
     first = round(start_seconds * config.ANALYSIS_SR)
     last = first + round(duration_seconds * config.ANALYSIS_SR)
     if first < 0 or last > min(len(mix_analysis), len(stem_analysis)) + round(0.1 * config.ANALYSIS_SR):
-        raise SearchError("The 15-second selection must fit inside the saved clip.")
+        raise SearchError("The selected window must fit inside the saved clip.")
     try:
         vectors = FeatureExtractor().analyze_search_window(
             mix_analysis[first:last], {stem: stem_analysis[first:last]},
         )
     except ValueError as exc:
-        raise SearchError(f"This 15-second selection has too few detectable beats: {exc}") from exc
+        raise SearchError(f"This selection has too few detectable beats: {exc}") from exc
     if stem not in vectors:
         raise SearchError(f"The {stem} stem is too quiet in this selection. Choose another window.")
     return vectors[stem]
@@ -392,9 +416,11 @@ class SimilarityIndex:
             window_start = (float(row["window_start_seconds"])
                             if "window_start_seconds" in row and
                             pd.notna(row["window_start_seconds"]) else None)
+            window_duration = (float(row.get("window_duration_seconds", 15))
+                               if window_start is not None else None)
             results.append(SearchResult(dataset, track_id, matched_stem,
                                         float(scores[position]), mix_path, stem_path,
                                         artist, title, window_start,
-                                        15.0 if window_start is not None else None))
+                                        window_duration))
             seen_songs.add(song_key)
         return results

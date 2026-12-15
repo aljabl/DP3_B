@@ -59,20 +59,25 @@ compares rhythm and timbre, plus melody when the query and candidate both have
 a detectable pitch sequence. Melody matches ordered intervals between notes,
 so the same phrase can match in a different key. Comparisons involving drums
 or stems with no detectable melody use rhythm and timbre.
-For a 15-second crop, search compares its selected stem with overlapping
-15-second windows from each saved 30-second stem
-(every 5 seconds, plus the final window), ranks each song by its best window,
-and shows that window's timestamp and audio excerpt in the results.
+Window searches rank each song by its best matching excerpt. The 15-second
+index uses a 5-second stride and the 30-second index uses a 15-second stride.
+Both include the final window. Search reuses stored window features and sends
+only the allowed mix and stem excerpts to the browser. Result playback is
+capped at 30 seconds, or less if the matching window or configured allowance
+is shorter. Stored clips of 30 seconds or less play by default. Set dataset
+or track allowances for longer sources in `dp3/config.py`.
 
-The first 15-second search needs a one-time window index. Build it in the app
-with **Build or resume 15-second index**, or run
-`python3 -m dp3.window_index` from this directory. The build resumes after an
-interruption and incorporates newly saved songs on a later run. For a large
-library, the command-line build is more reliable than leaving the browser open.
-To add melody to an existing library, run `python3 build.py --stage table` to
-backfill 30-second descriptors from saved stems, then run
-`python3 -m dp3.window_index` to update the 15-second windows. Legacy entries
-can still be searched with rhythm and timbre before their melody is indexed.
+Build the 15-second index in the app with **Build or resume 15-second index**,
+or run `python3 -m dp3.window_index --seconds 15`. Build the 30-second index
+offline with `python3 -m dp3.window_index --seconds 30 --workers 4`.
+Rerunning either command resumes the build and handles new or changed songs.
+Until the 30-second index is complete, 30-second search uses the existing
+embeddings and fixed previews for clips with a playback allowance.
+
+To time a small Harmonix build in a separate database, run
+`python3 -m dp3.window_index --seconds 30 --dataset harmonix --limit 3 --workers 2 --output /tmp/harmonix-benchmark.sqlite3`.
+To backfill melody in the existing embeddings, run `python3 build.py --stage table`;
+then rerun the corresponding window build to update its stored descriptors.
 
 ---
 

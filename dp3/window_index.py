@@ -1,4 +1,4 @@
-"""Resumable 15-second search index built from the saved 30-second stems."""
+"""Resumable window search indexes built from saved stems."""
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -16,33 +16,49 @@ from .features import FeatureExtractor, load_mono
 from .search import SearchError, SimilarityIndex
 
 
-WINDOW_SECONDS = 15
-WINDOW_STEP_SECONDS = 5
-INDEX_VERSION = "search-windows-15-v1"
+WINDOW_STEPS = {15: 5, 30: 15}
 FEATURE_VERSION = "ordered-pitch-1"
 
 
-def window_starts(duration: float) -> list[float]:
-    """Cover a saved clip with overlapping windows, including its final 15 seconds."""
-    last = duration - WINDOW_SECONDS
+def window_index_path(data_root: Path, seconds: int) -> Path:
+    if seconds not in WINDOW_STEPS:
+        raise ValueError("Window length must be 15 or 30 seconds.")
+    return data_root / "index" / f"windows_{seconds}.sqlite3"
+
+
+def window_starts(duration: float, seconds: int = 15) -> list[float]:
+    """Cover a clip with overlapping windows, including its final window."""
+    stride = WINDOW_STEPS[seconds]
+    last = duration - seconds
     if last < -0.1:
         return []
     last = round(max(0.0, last), 3)
-    starts = [float(start) for start in range(0, int(last) + 1, WINDOW_STEP_SECONDS)]
+    starts = [float(start) for start in range(0, int(last) + 1, stride)]
     if not starts or last - starts[-1] > 0.001:
         starts.append(last)
     return starts
 
 
-def _songs(index: SimilarityIndex) -> list[tuple[str, str, tuple[str, ...]]]:
+def _included_rows(index: SimilarityIndex, seconds: int,
+                   datasets: set[str] | None = None) -> pd.DataFrame:
     rows = index.rows[index.rows["status"] == "ok"]
+    if seconds == 30 and "clip_seconds" in rows:
+        rows = rows[rows["clip_seconds"] != 15]
+    if datasets is not None:
+        rows = rows[rows["dataset"].isin(datasets)]
+    return rows
+
+
+def _songs(index: SimilarityIndex, seconds: int = 15,
+           datasets: set[str] | None = None) -> list[tuple[str, str, tuple[str, ...]]]:
+    rows = _included_rows(index, seconds, datasets)
     return [
         (str(dataset), str(track_id), tuple(sorted(set(group["stem"].astype(str)))))
         for (dataset, track_id), group in rows.groupby(["dataset", "track_id"], sort=True)
     ]
 
 
-def _connect(path: Path) -> sqlite3.Connection:
+def _connect(path: Path, seconds: int) -> sqlite3.Connection:
     """Open the index for its resumable build, creating tables as needed."""
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
@@ -69,13 +85,13 @@ def _connect(path: Path) -> sqlite3.Connection:
             PRIMARY KEY (dataset, track_id)
         )
     """)
+    version = f"search-windows-{seconds}-v1"
+    with connection:
+        connection.execute("INSERT OR IGNORE INTO meta VALUES ('version', ?)", (version,))
     current = connection.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
-    if current is None:
-        connection.execute("INSERT INTO meta VALUES ('version', ?)", (INDEX_VERSION,))
-        connection.commit()
-    elif current[0] != INDEX_VERSION:
+    if current != (version,):
         connection.close()
-        raise SearchError("The 15-second index format changed. Remove it and rebuild it.")
+        raise SearchError(f"{path.name} uses a different window index format.")
     # Leave existing windows playable while the resumable build adds melody.
     with connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -86,7 +102,7 @@ def _connect(path: Path) -> sqlite3.Connection:
 
 def _read_connection(path: Path) -> sqlite3.Connection:
     """Read a completed index without creating WAL or temporary disk files."""
-    connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+    connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     connection.execute("PRAGMA query_only=ON")
     connection.execute("PRAGMA temp_store=MEMORY")
     return connection
@@ -104,8 +120,11 @@ def _paths(index: SimilarityIndex, dataset: str, track_id: str,
     }
 
 
-def _signature(mix_path: Path | None, stem_paths: dict[str, Path]) -> str:
-    digest = sha256(f"{INDEX_VERSION}:{FEATURE_VERSION}".encode())
+def _signature(mix_path: Path | None, stem_paths: dict[str, Path], seconds: int) -> str:
+    digest = sha256(f"search-windows-{seconds}-v1:{FEATURE_VERSION}".encode())
+    if seconds == 30:
+        digest.update(repr((WINDOW_STEPS[seconds], config.ANALYSIS_SR, config.HOP,
+                            config.FACETS_BY_STEM, config.FACET_DIMENSIONS)).encode())
     for path in (mix_path, *stem_paths.values()):
         if path is None or not path.is_file():
             digest.update(b"missing")
@@ -116,7 +135,7 @@ def _signature(mix_path: Path | None, stem_paths: dict[str, Path]) -> str:
 
 
 def _extract_song(mix_path: Path | None, stem_paths: dict[str, Path],
-                  extractor: FeatureExtractor) -> list[tuple]:
+                  extractor: FeatureExtractor, seconds: int = 15) -> list[tuple]:
     if mix_path is None or not mix_path.is_file():
         return []
     stems = {name: load_mono(path) for name, path in stem_paths.items() if path.is_file()}
@@ -126,9 +145,12 @@ def _extract_song(mix_path: Path | None, stem_paths: dict[str, Path],
     sample_rate = config.ANALYSIS_SR
     duration = min([len(mix), *(len(audio) for audio in stems.values())]) / sample_rate
     output = []
-    for start in window_starts(duration):
+    starts = window_starts(duration, seconds)
+    if not starts and seconds == 30 and duration > 0:
+        starts = [0.0]
+    for start in starts:
         first = round(start * sample_rate)
-        last = first + WINDOW_SECONDS * sample_rate
+        last = first + seconds * sample_rate
         mix_window = mix[first:last]
         stem_windows = {name: audio[first:last] for name, audio in stems.items()}
         try:
@@ -147,57 +169,62 @@ def _extract_song(mix_path: Path | None, stem_paths: dict[str, Path],
 
 
 def _extract_task(task: tuple) -> tuple[list[tuple], str | None]:
-    _, _, _, mix_path, stem_paths = task
+    _, _, _, mix_path, stem_paths, seconds = task
     try:
-        return _extract_song(mix_path, stem_paths, FeatureExtractor()), None
+        return _extract_song(mix_path, stem_paths, FeatureExtractor(), seconds), None
     except Exception as exc:
         return [], f"{type(exc).__name__}: {exc}"
 
 
-def index_progress(index: SimilarityIndex) -> tuple[int, int]:
+def index_progress(index: SimilarityIndex, seconds: int = 15) -> tuple[int, int]:
     """Return the number of indexed songs and the number needed for full search."""
-    songs = _songs(index)
-    path = index.data_root / "index" / "windows_15.sqlite3"
+    songs = set(_included_rows(index, seconds)[["dataset", "track_id"]].astype(str)
+                .itertuples(index=False, name=None))
+    path = window_index_path(index.data_root, seconds)
     if not path.exists():
         return 0, len(songs)
     with closing(_read_connection(path)) as connection:
         complete = set(connection.execute("SELECT dataset, track_id FROM completed"))
-    return sum((dataset, track_id) in complete for dataset, track_id, _ in songs), len(songs)
+    return len(songs & complete), len(songs)
 
 
-def index_failure_count(index: SimilarityIndex) -> int:
-    path = index.data_root / "index" / "windows_15.sqlite3"
+def index_failure_count(index: SimilarityIndex, seconds: int = 15,
+                        *, output: Path | None = None) -> int:
+    path = window_index_path(index.data_root, seconds) if output is None else output
     if not path.exists():
         return 0
     with closing(_read_connection(path)) as connection:
         return connection.execute("SELECT COUNT(*) FROM failures").fetchone()[0]
 
 
-def build_window_index(index: SimilarityIndex, *, limit: int | None = None, workers: int = 1,
+def build_window_index(index: SimilarityIndex, *, seconds: int = 15,
+                       limit: int | None = None, workers: int = 1,
+                       datasets: set[str] | None = None, output: Path | None = None,
                        progress: Callable[[int, int, str], None] | None = None) -> tuple[int, int]:
     """Index saved clips one song at a time so an interrupted build can resume."""
-    songs = _songs(index)
-    path = index.data_root / "index" / "windows_15.sqlite3"
+    default_path = window_index_path(index.data_root, seconds)
+    path = output or default_path
+    songs = _songs(index, seconds, datasets)
     if workers < 1 or (limit is not None and limit < 1):
         raise ValueError("workers and limit must be positive")
-    with closing(_connect(path)) as connection:
+    with closing(_connect(path, seconds)) as connection:
         pending = []
         for dataset, track_id, stem_names in songs:
             mix_path, stem_paths = _paths(index, dataset, track_id, stem_names)
-            signature = _signature(mix_path, stem_paths)
+            signature = _signature(mix_path, stem_paths, seconds)
             saved = connection.execute(
                 "SELECT signature FROM completed WHERE dataset=? AND track_id=?",
                 (dataset, track_id),
             ).fetchone()
             if saved != (signature,):
-                pending.append((dataset, track_id, signature, mix_path, stem_paths))
+                pending.append((dataset, track_id, signature, mix_path, stem_paths, seconds))
         completed_before = len(songs) - len(pending)
         if limit is not None:
             pending = pending[:limit]
 
         def save_results(iterator):
             for number, (task, result) in enumerate(zip(pending, iterator), 1):
-                dataset, track_id, signature, _, _ = task
+                dataset, track_id, signature, *_ = task
                 windows, error = result
                 with connection:
                     connection.execute("DELETE FROM windows WHERE dataset=? AND track_id=?",
@@ -228,36 +255,40 @@ def build_window_index(index: SimilarityIndex, *, limit: int | None = None, work
     return completed_before + len(pending), len(songs)
 
 
-def load_window_index(index: SimilarityIndex, stem: str) -> SimilarityIndex:
-    """Load the complete window index for one stem into the existing score engine."""
-    complete, total = index_progress(index)
+def load_window_index(index: SimilarityIndex, stem: str | None, seconds: int = 15) -> SimilarityIndex:
+    """Load indexed windows for one or all stem types into the score engine."""
+    complete, total = index_progress(index, seconds)
     if complete < total:
-        raise SearchError(f"The 15-second index is incomplete ({complete}/{total} songs).")
-    path = index.data_root / "index" / "windows_15.sqlite3"
+        raise SearchError(f"The {seconds}-second index is incomplete ({complete}/{total} songs).")
+    path = window_index_path(index.data_root, seconds)
+    if not path.is_file():
+        raise SearchError(f"The {seconds}-second index has no saved windows.")
     with closing(_read_connection(path)) as connection:
         melody_column = "melody" if _has_melody_column(connection) else "NULL"
+        where = "WHERE stem=?" if stem is not None else ""
         saved = connection.execute(
-            f"SELECT dataset, track_id, start_ms, timbre, rhythm, {melody_column} "
-            "FROM windows WHERE stem=? ORDER BY dataset, track_id, start_ms",
-            (stem,),
+            f"SELECT dataset, track_id, stem, start_ms, timbre, rhythm, {melody_column} "
+            f"FROM windows {where} ORDER BY dataset, track_id, start_ms, stem",
+            (stem,) if stem is not None else (),
         ).fetchall()
     saved = [row for row in saved
              if row[0] != "user_added" or (row[0], row[1]) in index.source_paths]
     if not saved:
-        raise SearchError(f"No 15-second {stem} windows could be indexed.")
+        scope = stem or "stem"
+        raise SearchError(f"No {seconds}-second {scope} windows could be indexed.")
     rows = pd.DataFrame([
-        {"dataset": dataset, "track_id": track_id, "stem": stem, "status": "ok",
-         "row": number, "window_start_seconds": start_ms / 1000}
-        for number, (dataset, track_id, start_ms, *_) in enumerate(saved)
+        {"dataset": dataset, "track_id": track_id, "stem": name, "status": "ok",
+         "row": number, "window_start_seconds": start_ms / 1000, "window_duration_seconds": seconds}
+        for number, (dataset, track_id, name, start_ms, *_) in enumerate(saved)
     ])
     vectors = {
-        config.TIMBRE: np.stack([np.frombuffer(item[3], dtype="<f4") for item in saved]),
-        config.RHYTHM: np.stack([np.frombuffer(item[4], dtype="<f4") for item in saved]),
+        config.TIMBRE: np.stack([np.frombuffer(item[4], dtype="<f4") for item in saved]),
+        config.RHYTHM: np.stack([np.frombuffer(item[5], dtype="<f4") for item in saved]),
     }
-    if any(item[5] is not None for item in saved):
+    if any(item[6] is not None for item in saved):
         empty = np.zeros(config.MELODY_DIM, dtype=np.float32)
         vectors[config.MELODY] = np.stack([
-            np.frombuffer(item[5], dtype="<f4") if item[5] is not None else empty for item in saved
+            np.frombuffer(item[6], dtype="<f4") if item[6] is not None else empty for item in saved
         ])
     user_paths = {track_id: source for (dataset, track_id), source in index.source_paths.items()
                   if dataset == "user_added"}
@@ -266,17 +297,21 @@ def load_window_index(index: SimilarityIndex, stem: str) -> SimilarityIndex:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build or resume the 15-second stem window index")
+    parser = argparse.ArgumentParser(description="Build or resume a stem window index")
+    parser.add_argument("--seconds", type=int, choices=WINDOW_STEPS, default=15)
     parser.add_argument("--limit", type=int, help="Process at most this many new songs")
     parser.add_argument("--workers", type=int, default=4, help="Parallel extraction workers (default: 4)")
+    parser.add_argument("--dataset", action="append", help="Process only this dataset (repeatable)")
+    parser.add_argument("--output", type=Path, help="Use a separate database for a trial or benchmark")
     arguments = parser.parse_args()
     index = SimilarityIndex.load()
     complete, total = build_window_index(
-        index, limit=arguments.limit, workers=arguments.workers,
+        index, seconds=arguments.seconds, limit=arguments.limit, workers=arguments.workers,
+        datasets=set(arguments.dataset) if arguments.dataset else None, output=arguments.output,
         progress=lambda done, count, track: print(f"{done}/{count}: {track}", flush=True),
     )
-    print(f"15-second windows indexed for {complete}/{total} songs")
-    failures = index_failure_count(index)
+    print(f"{arguments.seconds}-second windows indexed for {complete}/{total} songs")
+    failures = index_failure_count(index, arguments.seconds, output=arguments.output)
     if failures:
         print(f"{failures} songs could not be decoded or analyzed; see the failures table")
 

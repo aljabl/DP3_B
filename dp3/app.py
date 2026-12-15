@@ -18,7 +18,7 @@ from dp3.sidebar_library import load_sidebar_library, save_sidebar_clip
 from dp3.stem_service import DATA_ROOT, load_cached_stems, load_or_separate, stem_cache_key, stem_names
 from dp3.ui import EMPTY_MAP, apply_style, install_stem_pane_resizer, waveform_player_html
 from dp3.window_index import (build_window_index, index_failure_count, index_progress,
-                              load_window_index)
+                              load_window_index, window_index_path)
 from dp3.upload import (
     CLIP_SECONDS,
     CLIP_TOLERANCE_SECONDS,
@@ -60,16 +60,16 @@ def get_similarity_index() -> SimilarityIndex:
 
 
 @st.cache_resource
-def _cached_window_index(stem: str, database_version: tuple[int, int],
+def _cached_window_index(stem: str | None, seconds: int, database_version: tuple[int, int],
                          base_index_id: int, _base_index: SimilarityIndex) -> SimilarityIndex:
-    return load_window_index(_base_index, stem)
+    return load_window_index(_base_index, stem, seconds)
 
 
-def get_window_index(stem: str, base_index: SimilarityIndex) -> SimilarityIndex:
-    path = DATA_ROOT / "index" / "windows_15.sqlite3"
+def get_window_index(stem: str | None, base_index: SimilarityIndex, seconds: int) -> SimilarityIndex:
+    path = window_index_path(base_index.data_root, seconds)
     journal = path.with_name(path.name + "-wal")
     version = tuple(file.stat().st_mtime_ns if file.exists() else 0 for file in (path, journal))
-    return _cached_window_index(stem, version, id(base_index), base_index)
+    return _cached_window_index(stem, seconds, version, id(base_index), base_index)
 
 
 def add_uploads(uploads: dict[str, UploadedAudio], files: list) -> list[str]:
@@ -464,12 +464,13 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
             search_seconds = upload.clip_seconds
             ready = True
             base_index = None
+            use_windows = search_seconds == 15
             if search_seconds == 15:
                 try:
                     base_index = get_similarity_index()
-                    complete, total = index_progress(base_index)
+                    complete, total = index_progress(base_index, search_seconds)
                     ready = complete == total
-                    if ready and (failed := index_failure_count(base_index)):
+                    if ready and (failed := index_failure_count(base_index, search_seconds)):
                         st.warning(f"{failed} saved songs could not be decoded for 15-second search.")
                 except Exception as exc:
                     st.error(f"Could not check the 15-second index: {exc}")
@@ -484,6 +485,17 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
                         with st.spinner("Extracting saved stem windows; this may take a long time..."):
                             build_window_index(base_index, workers=4, progress=update)
                         st.rerun()
+            elif window_index_path(DATA_ROOT, search_seconds).is_file():
+                try:
+                    base_index = get_similarity_index()
+                    complete, total = index_progress(base_index, search_seconds)
+                    use_windows = complete == total and total > 0
+                    if use_windows and (failed := index_failure_count(base_index, search_seconds)):
+                        st.warning(f"{failed} saved songs could not be decoded for 30-second search.")
+                except Exception as exc:
+                    st.warning(f"Could not check the 30-second index: {exc}")
+            if search_seconds == 30 and not use_windows:
+                st.caption("Using fixed previews while the offline 30-second index is incomplete.")
             action, scope = st.columns([1, 1.15], gap="small", vertical_alignment="center")
             with scope:
                 all_stems = st.checkbox(
@@ -495,23 +507,25 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
                     disabled=search_seconds == 15,
                 )
             all_stems = all_stems if search_seconds == 30 else False
-            search_key = (clip_key, selected_stem, all_stems, search_seconds)
+            search_key = (clip_key, selected_stem, all_stems, search_seconds, use_windows)
             with action:
                 if st.button("⌕  Find similar", key=f"search_button_{clip_key}",
                              use_container_width=True, disabled=not ready):
                     with st.spinner("Extracting stem features and searching the index..."):
                         try:
-                            if search_seconds == 15:
+                            if use_windows:
                                 query = query_window_descriptors(
                                     upload.clip_bytes, stems[selected_stem],
-                                    selected_stem, 0.0,
+                                    selected_stem, 0.0, min(search_seconds, upload.duration_seconds),
+                                )
+                                index = get_window_index(
+                                    None if all_stems else selected_stem, base_index, search_seconds,
                                 )
                             else:
                                 query = query_descriptors(
                                     upload.clip_bytes, stems[selected_stem], selected_stem,
                                 )
-                            index = (get_window_index(selected_stem, base_index)
-                                     if search_seconds == 15 else get_similarity_index())
+                                index = base_index if base_index is not None else get_similarity_index()
                             searches[search_key] = index.search(
                                 selected_stem, query, upload=upload, limit=500,
                                 all_stems=all_stems,
@@ -532,43 +546,41 @@ def show_result_card(number: int, result: SearchResult) -> None:
             f"{result.dataset.upper()} · {result.stem.capitalize()} stem · "
             f"stem similarity score {result.similarity:.3f}"
         )
+        seconds = result.excerpt_seconds
+        if seconds <= 0:
+            st.caption("Playback unavailable for this result.")
+            return
+        start = result.match_start_seconds or 0.0
+        try:
+            mix_audio = excerpt_file_bytes(result.mix_path, start, seconds)
+            stem_audio = excerpt_file_bytes(result.stem_path, start, seconds)
+        except Exception:
+            st.caption("This preview could not be played.")
+            return
         matched_window = result.match_start_seconds is not None
         if matched_window:
-            start = result.match_start_seconds
-            end = start + result.match_duration_seconds
-            st.caption(f"Best matching window in saved clip: "
-                       f"{format_crop_time(start)}–{format_crop_time(end)}")
-            mix_audio = excerpt_file_bytes(result.mix_path, start)
-            stem_audio = excerpt_file_bytes(result.stem_path, start)
-            mix_format = stem_format = "audio/wav"
-            st.write("Matching song excerpt")
-        else:
-            mix_audio = result.mix_path.read_bytes()
-            stem_audio = result.stem_path.read_bytes()
-            mix_format = "audio/mpeg" if result.mix_path.suffix.lower() == ".mp3" else "audio/wav"
-            stem_format = "audio/flac"
-            st.write("Full song")
+            st.caption(f"Matching excerpt starts at {format_crop_time(start)}")
+        st.write("Matching song excerpt" if matched_window else "Song preview")
         st.html(
             waveform_player_html(
                 mix_audio,
                 key=f"result_{number}_{result.dataset}_{result.track_id}_mix",
                 label=(f"{result.title} by {result.display_artist} matching excerpt"
                        if matched_window else
-                       f"{result.title} by {result.display_artist} full song"),
-                mime_type=mix_format,
+                       f"{result.title} by {result.display_artist} preview"),
+                mime_type="audio/wav",
                 bars=24,
                 compact=True,
             ),
             unsafe_allow_javascript=True,
         )
-        st.write(f"{result.stem.capitalize()} stem" + (" excerpt" if matched_window else ""))
+        st.write(f"{result.stem.capitalize()} stem excerpt")
         st.html(
             waveform_player_html(
                 stem_audio,
                 key=f"result_{number}_{result.dataset}_{result.track_id}_{result.stem}",
-                label=(f"{result.title} by {result.display_artist} {result.stem} "
-                       f"stem{' excerpt' if matched_window else ''}"),
-                mime_type=stem_format,
+                label=f"{result.title} by {result.display_artist} {result.stem} stem excerpt",
+                mime_type="audio/wav",
                 bars=24,
                 compact=True,
             ),
