@@ -73,7 +73,9 @@ def get_similarity_index() -> SimilarityIndex:
     user_features = DATA_ROOT / "features" / "user_added"
     catalog = catalog_path(DATA_ROOT)
     library_version = (_file_version(user_features), _catalog_index_revision(catalog, _file_version(catalog)))
-    return _load_similarity_index((*version, *library_version), DATA_ROOT)
+    full_song_version = (_file_version(DATA_ROOT / "audio" / "other" / "full_songs"),
+                         _file_version(DATA_ROOT / "stems" / "other"))
+    return _load_similarity_index((*version, *library_version, *full_song_version), DATA_ROOT)
 
 
 @lru_cache(maxsize=6)

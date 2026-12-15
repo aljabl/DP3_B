@@ -14,6 +14,7 @@ import pandas as pd
 from scipy.signal import correlate
 import soundfile as sf
 
+from .catalog_sources import full_song_paths
 from .features import FeatureExtractor, to_analysis
 from .library import catalog_snippets, retired_snippet_ids
 from .stem_service import DATA_ROOT
@@ -361,6 +362,7 @@ class SimilarityIndex:
         for dataset in ("previews", "harmonix"):
             for path in (data_root / "audio" / dataset).glob("*.wav"):
                 self.source_paths[(dataset, path.stem.replace(" ", ""))] = path
+        self.source_paths.update({("other", key): path for key, path in full_song_paths(data_root).items()})
         for track_id, path in (user_source_paths or {}).items():
             self.source_paths[("user_added", track_id)] = path
 
@@ -475,6 +477,10 @@ class SimilarityIndex:
         tagged_title, tagged_artist = song_tags_from_media(mix_path) if mix_path else (None, None)
         if dataset == "fma":
             source_name = f"{track_id.partition('_')[2] or track_id}.mp3"
+        elif dataset == "other" and mix_path:
+            name = re.sub(r"\s*\[[\w-]{11}\]$", "", mix_path.stem)
+            name = _VIDEO_SUFFIX.sub("", re.sub(r"^\d{1,3}\s+", "", name))
+            source_name = f"{name}{mix_path.suffix}"
         else:
             source_name = mix_path.name if mix_path else track_id
         return song_identity(source_name, tagged_title, tagged_artist)
@@ -578,7 +584,7 @@ class SimilarityIndex:
                 title, artist = self.song_metadata(dataset, track_id)
                 song_key = (dataset, self.user_song_ids.get(track_id, track_id)
                             if dataset == "user_added" else track_id)
-                if dataset == "previews" and artist:
+                if dataset in {"other", "previews"} and artist:
                     title_key = _song_key_text(_VIDEO_SUFFIX.sub("", title))
                     artist_key = _song_key_text(artist)
                     if title_key and artist_key:

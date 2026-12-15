@@ -18,6 +18,7 @@ import traceback
 import numpy as np
 import pandas as pd
 import soundfile as sf
+import librosa
 
 from pathlib import Path
 
@@ -81,8 +82,22 @@ def stage_separate(tracks, dataset: str):
     separator = StemSeparator()
 
     def process(track):
-        stems, residual = separator.separate(track.path)
-        cache.save(track.file_id, stems, separator.sample_rate)
+        if dataset == "other":
+            source, rate = sf.read(track.path, dtype="float32", always_2d=True)
+            source_frames = len(source)
+            frames_needed = config.SEARCH_CLIP_SECONDS * rate
+            if source_frames < frames_needed:
+                source = np.pad(source, ((0, frames_needed - source_frames), (0, 0)))
+            stems, residual = separator.separate_array(source.T, rate)
+            # The full-song collection is too large to keep four stereo masters.
+            end = round(source_frames / rate * config.ANALYSIS_SR)
+            stems = {name: librosa.resample(audio.mean(axis=0), orig_sr=separator.sample_rate,
+                                            target_sr=config.ANALYSIS_SR)[:end]
+                     for name, audio in stems.items()}
+            cache.save(track.file_id, stems, config.ANALYSIS_SR)
+        else:
+            stems, residual = separator.separate(track.path)
+            cache.save(track.file_id, stems, separator.sample_rate)
         return {"residual": round(residual, 4)}
 
     return run_stage(tracks, lambda t: cache.has(t.file_id),
@@ -386,7 +401,7 @@ def refresh_library_windows() -> None:
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--dataset", choices=["harmonix", "fma", "previews", "user_added"], default="harmonix")
+    p.add_argument("--dataset", choices=["harmonix", "fma", "previews", "other", "user_added"], default="harmonix")
     p.add_argument("--stage",
                    choices=["download", "separate", "extract", "table", "all"],
                    default="all",

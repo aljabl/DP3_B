@@ -14,6 +14,7 @@ import pandas as pd
 
 from dp3 import config
 from dp3.cache import RunLog
+from dp3.catalog_sources import full_song_paths
 from dp3.library import catalog_snippets
 from dp3.migrate_library import migrate_library
 
@@ -27,6 +28,8 @@ DOWNLOAD_LOG_COLUMNS = ["file_id", "url", "score", "status", "error"]
 def get_tracks(dataset: str, limit: int = None) -> list:
     if dataset == "fma":
         tracks = fma_tracks(limit)
+    elif dataset == "other":
+        tracks = [Track(track_id, path, None) for track_id, path in full_song_paths(config.DATA).items()]
     elif dataset == "user_added":
         migrate_library(config.DATA)
         tracks = [

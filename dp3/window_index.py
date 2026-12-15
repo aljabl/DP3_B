@@ -66,7 +66,7 @@ def _songs(index: SimilarityIndex, seconds: int = 15,
               for (dataset, track), group in rows.groupby(["dataset", "track_id"], sort=True)}
     if seconds == config.SEARCH_CLIP_SECONDS:
         stem_root = index.data_root / "stems"
-        enabled = datasets if datasets is not None else {"fma", "harmonix", "previews", "user_added"}
+        enabled = datasets if datasets is not None else {"fma", "harmonix", "previews", "user_added", "other"}
         for dataset in enabled:
             for folder in (stem_root / dataset).iterdir() if (stem_root / dataset).is_dir() else ():
                 source = index._mix_path(dataset, folder.name)

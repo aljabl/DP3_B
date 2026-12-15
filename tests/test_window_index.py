@@ -15,6 +15,7 @@ import soundfile as sf
 from streamlit.testing.v1 import AppTest
 
 from dp3 import config
+from dp3.catalog_sources import full_song_paths
 from dp3.search import SearchError, SimilarityIndex, excerpt_file_bytes
 from dp3.window_index import _extract_song, build_window_index, index_progress, load_window_index, window_starts
 from dp3.window_jobs import WindowBuild
@@ -126,6 +127,38 @@ class WindowIndexTests(unittest.TestCase):
                       for stem in ("bass", "drums", "vocals")}
             self.assertEqual(starts, {"bass": [0, 5000], "drums": [0, 5000, 10000, 15000, 17000],
                                       "vocals": []})
+
+    def test_full_song_catalog_merges_previews_and_pads_short_recordings(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            full = root / "audio/other/full_songs/Artist - Song (Official Audio) [abcdefghijk].wav"
+            short = full.with_name("Brief.wav")
+            preview = root / "audio/previews/Song (Artist).wav"
+            for path, duration in ((full, 30), (short, 4), (preview, 15)):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(_wav(.1, duration))
+            keys = {path: key for key, path in full_song_paths(root).items()}
+            tracks = [("other", keys[full], 30), ("other", keys[short], 4),
+                      ("previews", "Song(Artist)", 15)]
+            for dataset, track, duration in tracks:
+                stem = root / "stems" / dataset / track / "drums.flac"
+                stem.parent.mkdir(parents=True, exist_ok=True)
+                sf.write(stem, np.full(8000 * duration, .1), 8000)
+            index = SimilarityIndex(pd.DataFrame(columns=["dataset", "track_id", "stem", "status"]),
+                                    {}, root)
+            with patch("dp3.features.FeatureExtractor.track_beats", side_effect=ValueError("No beat grid")):
+                self.assertEqual(build_window_index(index), (3, 3))
+            indexed = load_window_index(index, "drums")
+            self.assertEqual(len(indexed.rows), 6)
+            scores = np.array([1 if row.track_id == keys[full] and row.window_start_seconds == 10
+                               else .5 for row in indexed.rows.itertuples()])
+            results = indexed.ranked_results(indexed.rows, scores, None, 3, True)
+            self.assertEqual([(result.track_id, result.match_start_seconds) for result in results],
+                             [(keys[full], 10), (keys[short], 0)])
+            audio = excerpt_file_bytes(results[1].stem_path, 0, 15)
+            samples, rate = sf.read(BytesIO(audio))
+            self.assertEqual(len(samples), 15 * rate)
+            self.assertTrue(np.all(samples[4 * rate:] == 0))
 
     def test_index_resumes_and_returns_best_window_per_song(self) -> None:
         with TemporaryDirectory() as tmp:
