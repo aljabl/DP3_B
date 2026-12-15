@@ -11,7 +11,6 @@ import numpy as np
 import soundfile as sf
 
 from . import config
-from .facets import FacetPolicy
 from .features import FeatureExtractor, to_analysis
 from .library import (INVALID_TITLE_CHARS, SnippetAlreadySaved, audio_destination, audio_moves,
                       claim_song, ensure_length_dirs, filename_for_title, find_duplicate_audio,
@@ -100,8 +99,7 @@ def _analysis_audio(data: bytes) -> tuple[np.ndarray, int]:
 
 def upload_feature_record(features: dict) -> tuple[dict, dict[str, np.ndarray]]:
     """Pack app and offline features into the library's searchable format."""
-    policy = FacetPolicy()
-    facets = policy.indexed_facets()
+    facets = config.IMPLEMENTED_FACETS
     rows = []
     vectors = {facet: [] for facet in facets}
     for name, result in features["stems"].items():
@@ -109,7 +107,7 @@ def upload_feature_record(features: dict) -> tuple[dict, dict[str, np.ndarray]]:
                "rms_db": float(result["rms_db"]), "row": -1}
         if result["status"] == "ok":
             row["row"] = len(vectors[facets[0]])
-            applicable = policy.facets_for(name)
+            applicable = config.facets_for(name)
             for facet in facets:
                 vector = result.get(facet) if facet in applicable else None
                 if vector is None:

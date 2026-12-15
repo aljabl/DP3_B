@@ -45,7 +45,6 @@ class BuildTests(unittest.TestCase):
             extractor = Mock()
             extractor.analyze.return_value = {
                 "tempo": 120, "n_beats": 8,
-                "beat_time_s": 0, "stems_time_s": 0, "chroma_time_s": 0, "mfcc_time_s": 0,
                 "stems": {
                     name: {"status": "ok", "rms_db": -2,
                            "timbre": np.ones(config.TIMBRE_DIM, np.float32),
@@ -171,8 +170,10 @@ class BuildTests(unittest.TestCase):
                     self.assertEqual(saved["rhythm"].shape, (1, config.RHYTHM_DIM))
                     np.testing.assert_array_equal(saved["timbre"][0], np.arange(config.TIMBRE_DIM))
                     np.testing.assert_array_equal(saved["rhythm"][0], np.arange(config.RHYTHM_DIM))
-                    np.testing.assert_array_equal(saved["chroma"][0], chroma)
-                    np.testing.assert_array_equal(saved["mfcc"][0], mfcc)
+                    self.assertEqual(set(saved.files), set(config.IMPLEMENTED_FACETS))
+                with np.load(folder / "features.npz") as cached:
+                    np.testing.assert_array_equal(cached["drums__chroma"], chroma)
+                    np.testing.assert_array_equal(cached["drums__mfcc"], mfcc)
                 self.assertEqual(table["row"].tolist(), [0, -1])
                 self.assertEqual(table["track_id"].tolist(), ["song/part", "song/part"])
                 self.assertEqual(table["meter_beats"].tolist(), [4, 4])

@@ -69,12 +69,18 @@ MELODY_PATTERNS_PER_LENGTH = 128
 MELODY_DIM = len(MELODY_PATTERN_LENGTHS) * MELODY_PATTERNS_PER_LENGTH
 FACET_DIMENSIONS = {TIMBRE: TIMBRE_DIM, RHYTHM: RHYTHM_DIM, MELODY: MELODY_DIM}
 
-# Facets that define similarity for each stem type (drums are unpitched, so no melody).
+IMPLEMENTED_FACETS = tuple(FACET_DIMENSIONS)
+_PITCHED_FACETS = (RHYTHM, TIMBRE, MELODY)
 FACETS_BY_STEM = {
     "drums": (RHYTHM, TIMBRE),
-    "vocals": (RHYTHM, TIMBRE, MELODY),
-    "bass": (RHYTHM, TIMBRE, MELODY),
-    "other": (RHYTHM, TIMBRE, MELODY),
+    "vocals": _PITCHED_FACETS,
+    "bass": _PITCHED_FACETS,
+    "other": _PITCHED_FACETS,
 }
 
-IMPLEMENTED_FACETS = (TIMBRE, RHYTHM, MELODY)
+
+def facets_for(stem: str) -> tuple[str, ...]:
+    try:
+        return FACETS_BY_STEM[stem]
+    except KeyError:
+        raise ValueError(f"No facets are defined for stem '{stem}'.") from None

@@ -40,14 +40,19 @@ class StemSeparator:
 
         # Standardize audio (ensure it has a consistent scale). Demucs performs more reliably on audio with a consistent scale.
         ref = mix.mean(0)
-        normalized = (mix - ref.mean()) / ref.std()
+        scale = ref.std()
+        if not torch.isfinite(scale) or scale <= 1e-8:
+            stems = {name: np.zeros(tuple(mix.shape), dtype=np.float32) for name in self.model.sources}
+            stems["other"] = mix.numpy()
+            return stems, 0.0
+        normalized = (mix - ref.mean()) / scale
 
         # Run model
         with torch.inference_mode():
             sources = apply_model(self.model, normalized[None], device=self.device, split=True, progress=False)[0] # [0] drops the batch dimension
 
         # Undo standardization (apply scaling in reverse)
-        sources = sources.cpu() * ref.std() + ref.mean()
+        sources = sources.cpu() * scale + ref.mean()
 
         # Measure reconstruction error (faithfullness)
         # If separation is perfect, adding the stems together results in the original mix (residual = 0).

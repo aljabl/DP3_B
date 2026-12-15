@@ -1,17 +1,9 @@
-"""
-Extracts beat-synchronous chroma and MFCC features plus similarity facets per
-stem. The pooled embeddings are stored in FeatureCache.
+"""Extract search descriptors and the listening study's Chroma/MFCC baseline."""
 
-Chroma: shows which pitch classes are present (the notes and harmony)
-MFCCs: describe timbre
-"""
-
-import time
 import librosa
 import numpy as np
 
 from . import config
-from .facets import FacetPolicy
 from .melody import MelodyExtractor
 from .rhythm import RhythmExtractor
 
@@ -92,135 +84,68 @@ class FeatureExtractor:
     Beat tracking on the full audio mix, plus beat-synchronous features per stem.
     """
 
-    def __init__(self, silence_db: float = config.SILENCE_DB, min_beats: int = config.MIN_BEATS,
-                 policy: FacetPolicy | None = None, extractors: dict | None = None):
+    def __init__(self, silence_db: float = config.SILENCE_DB, min_beats: int = config.MIN_BEATS):
         self.silence_db = silence_db
         self.min_beats = min_beats
-        self.policy = policy or FacetPolicy()
-        self.extractors = extractors if extractors is not None else {
+        self.extractors = {
             config.TIMBRE: TimbreExtractor(), config.RHYTHM: RhythmExtractor(),
             config.MELODY: MelodyExtractor(),
         }
 
-    def track_beats(self, mix:np.ndarray) -> tuple:
-        """
-        Beat tracking on the full mix. Returns (tempo, beat_frames, beat_times)
+    def track_beats(self, mix: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        return self.track_legacy_beats(mix)
 
-        Finds the tempo and position of every beat in the full mix.
-        """
-
+    def track_legacy_beats(self, mix: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        """Keep the original beat grid for fixed-preview features and the pilot."""
         tempo, frames = librosa.beat.beat_track(y=mix, sr=config.ANALYSIS_SR, hop_length=config.HOP)
-        frames = np.asarray(frames)
+        return self._beat_result(float(np.atleast_1d(tempo)[0]), frames)
 
+    def _beat_result(self, tempo: float, frames: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        frames = np.asarray(frames)
         if len(frames) < self.min_beats:
             raise ValueError(f"only {len(frames)} beats found (min {self.min_beats})")
-
         times = librosa.frames_to_time(frames, sr=config.ANALYSIS_SR, hop_length=config.HOP)
+        return tempo, frames, times
 
-        return float(np.atleast_1d(tempo)[0]), frames, times
+    def stem_vectors(self, audio: np.ndarray, context, facets: tuple[str, ...]) -> dict:
+        return {
+            facet: self.extractors[facet].extract(audio, context)
+            if facet == config.RHYTHM else self.extractors[facet].extract(audio)
+            for facet in facets
+        }
 
-    def is_silent(self, level: float) -> bool:
-        """level: stem loudness relative to the mix, in dB."""
-
-        return level < self.silence_db
+    def _analyze_stems(self, mix: np.ndarray, stems: dict[str, np.ndarray], context):
+        mix_rms = self._rms(mix) + 1e-12
+        for name, audio in stems.items():
+            level = float(20 * np.log10(self._rms(audio) / mix_rms + 1e-12))
+            vectors = (None if level < self.silence_db else
+                       self.stem_vectors(audio, context, config.facets_for(name)))
+            yield name, level, vectors
 
     def analyze_search_window(self, mix: np.ndarray, stems: dict[str, np.ndarray]) -> dict:
-        """Extract only the search facets from a short mix window and its stems.
-
-        The beat grid and rhythm context are shared by every stem in the window.
-        A silent stem is omitted, just as it is in the full-clip extraction.
-        """
+        """Extract search facets for the audible stems in a window."""
         tempo, _, times = self.track_beats(mix)
-        context = (self.extractors[config.RHYTHM].context(mix, times, tempo)
-                   if config.RHYTHM in self.policy.indexed_facets() else None)
-        out = {}
-        for name, audio in stems.items():
-            if self.is_silent(self.level_db(audio, mix)):
-                continue
-            vectors = {}
-            for facet in self.policy.facets_for(name):
-                args = (audio, context) if facet == config.RHYTHM else (audio,)
-                vectors[facet] = self.extractors[facet].extract(*args)
-            out[name] = vectors
-        return out
+        context = self.extractors[config.RHYTHM].context(mix, times, tempo)
+        return {
+            name: vectors for name, _, vectors in self._analyze_stems(mix, stems, context)
+            if vectors is not None
+        }
 
-    def analyze(self, mix: np.ndarray, stems: dict) -> dict:
-        """
-        Main entry point. Beat-track the mix, then compute features for every
-        stem that is not silent.
-
-        mix, stems: mono float arrays at config.ANALYSIS_SR (stems maps name -> array).
-        Raises ValueError if no stems are given or too few beats are found.
-
-        Returns a dict with tempo, beat_times, meter estimate, timing and
-        stems: name -> {"status": "ok" | "silent", "rms_db", and for "ok" stems
-        beat-level chroma/MFCC and pooled facet vectors}.
-        """
+    def analyze(self, mix: np.ndarray, stems: dict[str, np.ndarray]) -> dict:
+        """Analyze a whole clip using the fixed-preview beat grid."""
         if not stems:
             raise ValueError("no stems to analyze")
 
-        t0 = time.perf_counter()
-        # Track beats for entire mix
-        tempo, frames, times = self.track_beats(mix)
-        beat_time = time.perf_counter() - t0
-        context_start = time.perf_counter()
-        rhythm_context = (self.extractors[config.RHYTHM].context(mix, times, tempo)
-                          if config.RHYTHM in self.policy.indexed_facets() else None)
-        rhythm_context_time = time.perf_counter() - context_start
+        tempo, frames, times = self.track_legacy_beats(mix)
+        context = self.extractors[config.RHYTHM].context(mix, times, tempo)
+        results = {}
+        for name, level, vectors in self._analyze_stems(mix, stems, context):
+            results[name] = {"status": "silent" if vectors is None else "ok",
+                             "rms_db": level, **(vectors or {})}
 
-        t0 = time.perf_counter()
-        chroma_time = 0.0 # TODO: remove
-        mfcc_time = 0.0 # TODO: remove
-        facet_times = {facet: 0.0 for facet in self.policy.indexed_facets()}
-        if rhythm_context is not None:
-            facet_times[config.RHYTHM] = rhythm_context_time
-
-        out = {}
-
-        for name, y in stems.items():
-            db = self.level_db(y, mix)
-
-            if self.is_silent(db):
-                # Skip silent stems, else they'll create noise in results.
-                out[name] = {"status": "silent", "rms_db": db}
-                continue
-
-            # Turn stem into beat-level chroma and MFCC values, plus pooled vectors
-            chroma_b, chroma_s = self._timed(self.chroma_beats, y, frames)
-            mfcc_b, mfcc_s = self._timed(self.mfcc_beats, y, frames)
-
-            chroma_time += chroma_s
-            mfcc_time += mfcc_s
-
-            result = {"status": "ok", "rms_db": db,
-                      "chroma_beat": chroma_b.astype(np.float32),
-                      "mfcc_beat": mfcc_b.astype(np.float32),
-                      "chroma": pool(chroma_b), "mfcc": pool(mfcc_b)}
-
-            # Only compute the facets this stem uses (raises for an unknown stem)
-            for facet in self.policy.facets_for(name):
-                args = (y, rhythm_context) if facet == config.RHYTHM else (y,)
-                result[facet], elapsed = self._timed(self.extractors[facet].extract, *args)
-                facet_times[facet] += elapsed
-
-            out[name] = result
-
-        stems_time = time.perf_counter() - t0
-
-        return {"tempo": tempo, "beat_times": times, "n_beats": int(len(frames)),
-                "beat_time_s": beat_time, "stems_time_s": stems_time,
-                "chroma_time_s": chroma_time, "mfcc_time_s": mfcc_time,
-                "facet_time_s": facet_times, "stems": out,
-                "meter_beats": rhythm_context.meter_beats if rhythm_context else None,
-                "meter_confidence": rhythm_context.meter_confidence if rhythm_context else 0.0}
-
-    @staticmethod
-    def _timed(func, *args) -> tuple:
-        """Calls func(*args) and returns (result, elapsed seconds)."""
-
-        start = time.perf_counter()
-        result = func(*args)
-        return result, time.perf_counter() - start
+        return {"tempo": tempo, "beat_times": times, "n_beats": len(frames),
+                "meter_beats": context.meter_beats, "meter_confidence": context.meter_confidence,
+                "stems": results}
 
     @staticmethod
     def chroma_beats(stem: np.ndarray, beat_frames: np.ndarray) -> np.ndarray:
@@ -261,9 +186,4 @@ class FeatureExtractor:
     def _rms(y: np.ndarray) -> float:
         """Measures the average loudness of a signal."""
         return float(np.sqrt(np.mean(y ** 2)))
-
-    def level_db(self, stem: np.ndarray, mix: np.ndarray) -> float:
-        """Stem loudness relative to the mix, in dB."""
-
-        return float(20 * np.log10(self._rms(stem) / (self._rms(mix) + 1e-12) + 1e-12))
 

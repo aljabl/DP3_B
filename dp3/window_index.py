@@ -295,7 +295,7 @@ def load_window_index(index: SimilarityIndex, stem: str | None, seconds: int = 1
         ])
     user_paths = {track_id: source for (dataset, track_id), source in index.source_paths.items()
                   if dataset == "user_added"}
-    return SimilarityIndex(rows, vectors, index.data_root, index.policy,
+    return SimilarityIndex(rows, vectors, index.data_root,
                            user_paths, index.user_artists, index.user_titles, index.user_song_ids)
 
 

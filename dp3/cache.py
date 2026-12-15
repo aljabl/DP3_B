@@ -6,14 +6,13 @@ import csv
 import json
 import os
 import shutil
-import soundfile as sf
-import numpy as np
-
-from . import config
-from .facets import FacetPolicy
-
 from contextlib import contextmanager
 from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+
+from . import config
 
 
 class Cache:
@@ -33,10 +32,6 @@ class Cache:
 
     def has(self, key: str) -> bool:
         return self.path(key).is_dir()
-
-    def keys(self) -> list:
-        return sorted(p.name for p in self.root.iterdir()
-                      if p.is_dir() and not p.name.endswith(".tmp"))
 
     @contextmanager
     def write(self, key: str):
@@ -69,8 +64,6 @@ class FeatureCache(Cache):
     structure (without the timing fields).
     """
 
-    _ARRAYS = ("chroma_beat", "mfcc_beat", "chroma", "mfcc")
-
     def keys(self) -> list[str]:
         """Find complete feature entries, including IDs containing a slash."""
         return sorted(
@@ -85,12 +78,11 @@ class FeatureCache(Cache):
         meta = json.loads((self.path(key) / "meta.json").read_text())
         with np.load(self.path(key) / "features.npz", allow_pickle=False) as data:
             names = set(data.files)
-        policy = FacetPolicy()
         return {
             stem: missing
             for stem, info in meta["stems"].items()
             if stem in config.STEM_NAMES and info["status"] == "ok"
-            if (missing := tuple(f for f in policy.facets_for(stem)
+            if (missing := tuple(f for f in config.facets_for(stem)
                                  if f"{stem}__{f}" not in names))
         }
 
@@ -129,8 +121,8 @@ class FeatureCache(Cache):
             stems_meta[name] = {"status": s["status"], "rms_db": round(s["rms_db"], 2)}
 
             if s["status"] == "ok":
-                for k in (*self._ARRAYS, *FacetPolicy().facets_for(name)):
-                    arrays[f"{name}__{k}"] = s[k]
+                for facet in config.facets_for(name):
+                    arrays[f"{name}__{facet}"] = s[facet]
 
         meta = {"tempo": result["tempo"], "n_beats": result["n_beats"],
                 "meter_beats": result.get("meter_beats"),
@@ -151,9 +143,9 @@ class FeatureCache(Cache):
                     continue
                 stems[name] = dict(info)
                 if info["status"] == "ok":
-                    for k in (*self._ARRAYS, *FacetPolicy().facets_for(name)):
-                        if f"{name}__{k}" in data:
-                            stems[name][k] = data[f"{name}__{k}"]
+                    for facet in config.facets_for(name):
+                        if f"{name}__{facet}" in data:
+                            stems[name][facet] = data[f"{name}__{facet}"]
             beat_times = data["beat_times"]
 
         return {"tempo": meta["tempo"], "n_beats": meta["n_beats"],
@@ -167,9 +159,12 @@ class RunLog:
     def __init__(self, path: Path, columns: list):
         self.path = Path(path)
         self.columns = columns
+        if self.path.is_file():
+            with self.path.open(newline="") as existing:
+                self.columns = next(csv.reader(existing), None) or columns
 
     def add(self, **row):
-        is_new = not self.path.exists()
+        is_new = not self.path.exists() or self.path.stat().st_size == 0
 
         with open(self.path, "a", newline="") as f:
             writer = csv.DictWriter(f, self.columns, restval="")
