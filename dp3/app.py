@@ -1,5 +1,7 @@
 """Streamlit interface for uploading, separating, and searching music stems."""
 
+from contextlib import closing
+from functools import lru_cache
 from hashlib import sha256
 from html import escape
 from pathlib import Path
@@ -43,19 +45,39 @@ def get_separator(model_name: str):
 
 
 @st.cache_resource
-def _load_similarity_index(index_version: tuple[int, ...]) -> SimilarityIndex:
+def _load_similarity_index(index_version: tuple[int | str, ...]) -> SimilarityIndex:
     return SimilarityIndex.load()
+
+
+def _file_version(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except FileNotFoundError:
+        return 0
+
+
+@lru_cache(maxsize=8)
+def _catalog_index_revision(path: Path, version: int) -> str:
+    if not version:
+        return ""
+    digest = sha256()
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as connection:
+        tables = {name for name, in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ("songs", "snippets", "retired_snippets"):
+            if table in tables:
+                rows = connection.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+                digest.update(repr(rows).encode())
+    return digest.hexdigest()
 
 
 def get_similarity_index() -> SimilarityIndex:
     """Reload when the table or saved uploads change."""
     folder = DATA_ROOT / "index"
-    version = tuple((folder / name).stat().st_mtime_ns if (folder / name).exists() else 0
+    version = tuple(_file_version(folder / name)
                     for name in ("embeddings.npz", "embeddings_index.csv"))
     user_features = DATA_ROOT / "features" / "user_added"
     catalog = catalog_path(DATA_ROOT)
-    library_version = tuple(path.stat().st_mtime_ns if path.exists() else 0
-                            for path in (user_features, catalog))
+    library_version = (_file_version(user_features), _catalog_index_revision(catalog, _file_version(catalog)))
     return _load_similarity_index((*version, *library_version))
 
 
@@ -66,10 +88,25 @@ def _cached_window_index(stem: str | None, seconds: int, database_version: tuple
 
 
 def get_window_index(stem: str | None, base_index: SimilarityIndex, seconds: int) -> SimilarityIndex:
+    return _cached_window_index(stem, seconds, _window_version(base_index, seconds), id(base_index), base_index)
+
+
+def _window_version(base_index: SimilarityIndex, seconds: int) -> tuple[int, int]:
     path = window_index_path(base_index.data_root, seconds)
     journal = path.with_name(path.name + "-wal")
-    version = tuple(file.stat().st_mtime_ns if file.exists() else 0 for file in (path, journal))
-    return _cached_window_index(stem, seconds, version, id(base_index), base_index)
+    return _file_version(path), _file_version(journal)
+
+
+@st.cache_data(max_entries=16, show_spinner=False)
+def _cached_index_status(seconds: int, version: tuple[int, int], base_id: int,
+                         _base: SimilarityIndex) -> tuple[int, int, int]:
+    complete, total = index_progress(_base, seconds)
+    failures = index_failure_count(_base, seconds) if complete == total else 0
+    return complete, total, failures
+
+
+def _index_status(index: SimilarityIndex, seconds: int) -> tuple[int, int, int]:
+    return _cached_index_status(seconds, _window_version(index, seconds), id(index), index)
 
 
 def add_uploads(uploads: dict[str, UploadedAudio], files: list) -> list[str]:
@@ -115,6 +152,16 @@ def _select_audio(audio_id: str) -> None:
     st.session_state.pop("checked_stem_cache", None)
 
 
+def _accept_uploads() -> None:
+    files = st.session_state["upload_drop_zone"]
+    previous = st.session_state.get("uploader_file_ids", set())
+    st.session_state["uploader_file_ids"] = {file.file_id for file in files}
+    added = add_uploads(st.session_state["audio_uploads"],
+                        (file for file in files if file.file_id not in previous))
+    if added:
+        _select_audio(added[-1])
+
+
 def _select_stem(clip_key: str, stem: str) -> None:
     st.session_state[f"selected_stem_{clip_key}"] = stem
 
@@ -141,6 +188,7 @@ def _update_song_metadata(upload: UploadedAudio, audio_id: str) -> None:
         st.session_state[title_key] = upload.title
     upload.artist = normalize_artist(st.session_state[artist_key])
     _keep_library_clip(upload, audio_id)
+    st.session_state["refresh_library"] = True
 
 
 def _save_selected_snippet(
@@ -214,11 +262,12 @@ def show_library(uploads: dict[str, UploadedAudio], selected_id: str | None) -> 
                     )
 
         with st.container(key="library_drop"):
-            drop_files = st.file_uploader(
+            st.file_uploader(
                 "Upload WAV, MP3, or ALAC audio",
                 type=["wav", "mp3", "m4a", "mp4", "caf"],
                 accept_multiple_files=True,
                 key="upload_drop_zone",
+                on_change=_accept_uploads,
                 label_visibility="collapsed",
                 help="Clips up to 30 seconds go straight to the library. Crop longer uploads first.",
             )
@@ -227,13 +276,6 @@ def show_library(uploads: dict[str, UploadedAudio], selected_id: str | None) -> 
                 if upload.clip_bytes is None and audio_id != selected_id:
                     st.button(f"Crop {display_title(upload, audio_id)}", key=f"crop_upload_{audio_id}",
                               on_click=_select_audio, args=(audio_id,), type="tertiary")
-
-
-        added = add_uploads(uploads, drop_files)
-        if added:
-            _select_audio(added[-1])
-            st.rerun()
-
 
 def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
     """Render playback and return whether the selected crop is saved."""
@@ -279,17 +321,24 @@ def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
             if audio_id not in waveforms:
                 waveforms[audio_id] = waveform_peaks(upload)
             start = crop_window(upload, audio_id, waveforms[audio_id], clip_seconds)
-            crop_preview = crop_audio(upload, start, clip_seconds)
+            selected_crop_saved = (
+                upload.clip_bytes is not None
+                and upload.clip_seconds == clip_seconds
+                and upload.clip_start_seconds is not None
+                and round(start * upload.sample_rate) == round(upload.clip_start_seconds * upload.sample_rate)
+            )
+            if selected_crop_saved:
+                crop_preview = upload.clip_bytes
+            else:
+                key = (audio_id, id(upload.source_bytes), round(start * upload.sample_rate), clip_seconds)
+                previous = st.session_state.get("crop_preview")
+                if previous is None or previous[0] != key:
+                    previous = key, crop_audio(upload, start, clip_seconds)
+                    st.session_state["crop_preview"] = previous
+                crop_preview = previous[1]
         except AudioUploadError as exc:
             st.error(str(exc))
             return False
-        selected_crop_saved = (
-            upload.clip_bytes is not None
-            and upload.clip_seconds == clip_seconds
-            and upload.clip_start_seconds is not None
-            and round(start * upload.sample_rate) == round(upload.clip_start_seconds * upload.sample_rate)
-        )
-
 
     with st.container(key="mix_player"):
         st.html(
@@ -468,9 +517,9 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
             if search_seconds == 15:
                 try:
                     base_index = get_similarity_index()
-                    complete, total = index_progress(base_index, search_seconds)
+                    complete, total, failed = _index_status(base_index, search_seconds)
                     ready = complete == total
-                    if ready and (failed := index_failure_count(base_index, search_seconds)):
+                    if ready and failed:
                         st.warning(f"{failed} saved songs could not be decoded for 15-second search.")
                 except Exception as exc:
                     st.error(f"Could not check the 15-second index: {exc}")
@@ -488,9 +537,9 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
             elif window_index_path(DATA_ROOT, search_seconds).is_file():
                 try:
                     base_index = get_similarity_index()
-                    complete, total = index_progress(base_index, search_seconds)
+                    complete, total, failed = _index_status(base_index, search_seconds)
                     use_windows = complete == total and total > 0
-                    if use_windows and (failed := index_failure_count(base_index, search_seconds)):
+                    if use_windows and failed:
                         st.warning(f"{failed} saved songs could not be decoded for 30-second search.")
                 except Exception as exc:
                     st.warning(f"Could not check the 30-second index: {exc}")
@@ -537,6 +586,11 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
         return selected_stem, searches.get(search_key), focus
 
 
+@lru_cache(maxsize=36)
+def _cached_result_excerpt(path: Path, version: int, start: float, seconds: float) -> bytes:
+    return excerpt_file_bytes(path, start, seconds)
+
+
 def show_result_card(number: int, result: SearchResult) -> None:
     """Show one compact, playable match in the right-hand results window."""
     with st.container(key=f"result_card_{number}"):
@@ -552,8 +606,8 @@ def show_result_card(number: int, result: SearchResult) -> None:
             return
         start = result.match_start_seconds or 0.0
         try:
-            mix_audio = excerpt_file_bytes(result.mix_path, start, seconds)
-            stem_audio = excerpt_file_bytes(result.stem_path, start, seconds)
+            mix_audio = _cached_result_excerpt(result.mix_path, _file_version(result.mix_path), start, seconds)
+            stem_audio = _cached_result_excerpt(result.stem_path, _file_version(result.stem_path), start, seconds)
         except Exception:
             st.caption("This preview could not be played.")
             return
@@ -565,6 +619,7 @@ def show_result_card(number: int, result: SearchResult) -> None:
             waveform_player_html(
                 mix_audio,
                 key=f"result_{number}_{result.dataset}_{result.track_id}_mix",
+                media_slot=f"result_{number}_mix",
                 label=(f"{result.title} by {result.display_artist} matching excerpt"
                        if matched_window else
                        f"{result.title} by {result.display_artist} preview"),
@@ -579,6 +634,7 @@ def show_result_card(number: int, result: SearchResult) -> None:
             waveform_player_html(
                 stem_audio,
                 key=f"result_{number}_{result.dataset}_{result.track_id}_{result.stem}",
+                media_slot=f"result_{number}_stem",
                 label=f"{result.title} by {result.display_artist} {result.stem} stem excerpt",
                 mime_type="audio/wav",
                 bars=24,
@@ -627,6 +683,19 @@ def show_results_panel(
                     show_result_card(number, result)
 
 
+@st.fragment
+def show_workspace(audio_id: str) -> None:
+    if st.session_state.pop("refresh_library", False):
+        st.rerun()
+    upload = st.session_state["audio_uploads"][audio_id]
+    song, results = st.columns([1.3, 4.0], gap=None)
+    with song:
+        selected_stem, found, query_window = show_song_panel(upload, audio_id)
+    with results:
+        show_results_panel(upload, selected_stem, found, audio_id=audio_id, query_window=query_window)
+    install_stem_pane_resizer(open_pane=st.session_state.pop("open_stem_pane", False))
+
+
 def main() -> None:
     st.set_page_config(page_title="Stem Similarity Search", layout="wide")
     apply_style()
@@ -641,6 +710,7 @@ def main() -> None:
     selected_id = st.session_state.get("selected_audio_id")
     if selected_id not in uploads:
         selected_id = None
+    st.session_state.pop("refresh_library", None)
 
     if selected_id is None:
         library, results = st.columns([1.05, 4.3], gap=None)
@@ -650,15 +720,11 @@ def main() -> None:
             show_results_panel(None)
         return
 
-    library, song, results = st.columns([1.05, 1.3, 4.0], gap=None)
+    library, workspace = st.columns([1.05, 5.3], gap=None)
     with library:
         show_library(uploads, selected_id)
-    with song:
-        selected_stem, found, query_window = show_song_panel(uploads[selected_id], selected_id)
-    with results:
-        show_results_panel(uploads[selected_id], selected_stem, found,
-                           audio_id=selected_id, query_window=query_window)
-    install_stem_pane_resizer(open_pane=st.session_state.pop("open_stem_pane", False))
+    with workspace:
+        show_workspace(selected_id)
 
 
 if __name__ == "__main__":

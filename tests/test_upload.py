@@ -62,6 +62,23 @@ class UploadTests(unittest.TestCase):
         self.enterContext(patch("dp3.stem_service.DATA_ROOT", self.data_root))
         self.enterContext(patch("dp3.app.DATA_ROOT", self.data_root))
 
+    def test_sidebar_writes_do_not_invalidate_the_search_catalog(self) -> None:
+        from dp3.app import _catalog_index_revision, _file_version
+        from dp3.sidebar_library import save_sidebar_clip
+
+        path = catalog_path(self.data_root)
+        with library_writer(self.data_root):
+            pass
+        revision = _catalog_index_revision(path, _file_version(path))
+        audio = audio_bytes(15)
+        upload = inspect_audio("preview.wav", audio)
+        upload.clip_bytes = audio
+        save_sidebar_clip(self.data_root, "preview", upload)
+        self.assertEqual(revision, _catalog_index_revision(path, _file_version(path)))
+        with library_writer(self.data_root) as connection:
+            claim_song(connection, None, "Searchable song", None, data_root=self.data_root, move=None)
+        self.assertNotEqual(revision, _catalog_index_revision(path, _file_version(path)))
+
     def test_library_restores_saved_clips_and_metadata_after_restart(self) -> None:
         app = AppTest.from_file(str(APP_PATH)).run()
         app.get("file_uploader")[0].set_value([

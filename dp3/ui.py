@@ -1,6 +1,6 @@
 """Presentation helpers for the Streamlit interface."""
 
-from base64 import b64encode
+from functools import lru_cache
 from hashlib import sha256
 from html import escape
 from io import BytesIO
@@ -8,6 +8,7 @@ from io import BytesIO
 import numpy as np
 import soundfile as sf
 import streamlit as st
+from streamlit import config as streamlit_config, runtime
 
 
 STYLE = """
@@ -321,8 +322,12 @@ STYLE = """
     .map-placeholder { min-height: calc(100vh - 10rem); }
   }
   @media (max-width: 1000px) {
-    [data-testid="stHorizontalBlock"]:has(.st-key-library_panel) { flex-direction: column !important; }
-    [data-testid="stHorizontalBlock"]:has(.st-key-library_panel) > [data-testid="stColumn"] {
+    [data-testid="stHorizontalBlock"]:has(.st-key-library_panel),
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-song_panel) {
+      flex-direction: column !important;
+    }
+    [data-testid="stHorizontalBlock"]:has(.st-key-library_panel) > [data-testid="stColumn"],
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-song_panel) > [data-testid="stColumn"] {
       width: 100% !important; flex: 1 1 100% !important; min-width: 0 !important;
     }
     .st-key-library_panel, .st-key-song_panel, .st-key-results_panel {
@@ -363,7 +368,6 @@ STEM_PANE_RESIZER = """
     element => element.getAttribute('data-testid') === 'stColumn'
   );
   const index = columns.indexOf(song);
-  const library = columns[0];
   const results = columns[index + 1];
   if (!results) return;
 
@@ -371,8 +375,7 @@ STEM_PANE_RESIZER = """
   const heightKey = 'stem-pane-height';
   if (__OPEN_PANE__) sessionStorage.removeItem(widthKey);
   const snapWidth = 280;
-  const libraryFraction = 1.05 / 6.35;
-  const songFraction = 1.3 / 6.35;
+  const songFraction = 1.3 / 5.3;
   const storedWidth = sessionStorage.getItem(widthKey);
   const savedWidth = Number(storedWidth);
   let width = storedWidth !== null && Number.isFinite(savedWidth) && savedWidth >= 0
@@ -393,7 +396,7 @@ STEM_PANE_RESIZER = """
   document.body.appendChild(handle);
 
   const boundedWidth = value => Math.max(0, Math.min(
-    value, row.getBoundingClientRect().width - library.getBoundingClientRect().width - 200
+    value, row.getBoundingClientRect().width - 200
   ));
   const defaultWidth = () => boundedWidth(Math.max(
     snapWidth + 1, row.getBoundingClientRect().width * songFraction
@@ -419,8 +422,6 @@ STEM_PANE_RESIZER = """
   function render() {
     handle.setAttribute('aria-orientation', mobile.matches ? 'horizontal' : 'vertical');
     if (mobile.matches) {
-      library.style.removeProperty('width');
-      library.style.removeProperty('flex');
       song.style.removeProperty('width');
       song.style.removeProperty('flex');
       results.style.removeProperty('width');
@@ -430,9 +431,6 @@ STEM_PANE_RESIZER = """
       handle.setAttribute('aria-valuemax', String(Math.round(song.scrollHeight)));
       handle.setAttribute('aria-valuenow', String(Math.round(height ?? song.scrollHeight)));
     } else {
-      const libraryPercent = `${libraryFraction * 100}%`;
-      library.style.setProperty('flex', `0 0 ${libraryPercent}`, 'important');
-      library.style.setProperty('width', libraryPercent, 'important');
       song.style.removeProperty('max-height');
       song.style.setProperty('overflow', 'hidden');
       if (width === null) width = defaultWidth();
@@ -536,6 +534,7 @@ def install_stem_pane_resizer(*, open_pane: bool = False) -> None:
     st.html(script, unsafe_allow_javascript=True)
 
 
+@lru_cache(maxsize=64)
 def _waveform_heights(data: bytes, bars: int) -> tuple[np.ndarray, float]:
     """Measure peak amplitude in evenly spaced windows of the audio."""
     with sf.SoundFile(BytesIO(data)) as audio:
@@ -559,6 +558,7 @@ def waveform_player_html(
     mime_type: str = "audio/wav",
     bars: int = 36,
     compact: bool = False,
+    media_slot: str | None = None,
 ) -> str:
     """Build one audio control whose waveform is the playback progress and seek bar."""
     if mime_type not in {"audio/wav", "audio/mpeg", "audio/flac"}:
@@ -566,7 +566,11 @@ def waveform_player_html(
     heights, duration = _waveform_heights(data, bars)
     bars_html = "".join(f'<span style="height:{height:.1f}px"></span>' for height in heights)
     player_id = f"wave-player-{sha256(key.encode()).hexdigest()[:16]}"
-    source = f"data:{mime_type};base64,{b64encode(data).decode('ascii')}"
+    source = ""
+    if runtime.exists():
+        media_path = runtime.get_instance().media_file_mgr.add(data, mime_type, media_slot or player_id)
+        base = streamlit_config.get_option("server.baseUrlPath").strip("/")
+        source = escape(f"/{base}{media_path}" if base else media_path, quote=True)
     safe_label = escape(label, quote=True)
     rounded_duration = round(duration)
     total = f"{rounded_duration // 60}:{rounded_duration % 60:02d}"
@@ -574,7 +578,7 @@ def waveform_player_html(
     player_class = "wave-player wave-player-compact" if compact else "wave-player"
     html = f"""
 <div id="{player_id}" class="{player_class}">
-  <audio preload="metadata" src="{source}"></audio>
+  <audio preload="none" data-source="{source}"></audio>
   <button class="wave-toggle" type="button" aria-label="Play {safe_label}"
           data-label="{safe_label}">▶</button>
   <div class="wave-seek" role="slider" tabindex="0" aria-label="Seek in {safe_label}"
@@ -596,6 +600,10 @@ def waveform_player_html(
   const fallbackDuration = {duration:.6f};
   const label = toggle.dataset.label;
   let frame = 0;
+  let pendingSeek = null;
+  const loadAudio = () => {{
+    if (!audio.hasAttribute("src") && audio.dataset.source) audio.src = audio.dataset.source;
+  }};
   const length = () => Number.isFinite(audio.duration) ? audio.duration : fallbackDuration;
   const format = seconds => {{
     const value = Math.max(0, Math.floor(seconds));
@@ -603,7 +611,7 @@ def waveform_player_html(
   }};
   const update = () => {{
     const duration = length();
-    const current = Math.min(audio.currentTime || 0, duration);
+    const current = Math.min(pendingSeek ?? (audio.currentTime || 0), duration);
     seek.style.setProperty("--progress", `${{duration ? current / duration * 100 : 0}}%`);
     seek.setAttribute("aria-valuemax", String(Math.round(duration)));
     seek.setAttribute("aria-valuenow", String(Math.round(current)));
@@ -625,6 +633,7 @@ def waveform_player_html(
   }};
   toggle.addEventListener("click", () => {{
     if (audio.paused) {{
+      loadAudio();
       if (audio.currentTime >= length()) audio.currentTime = 0;
       audio.play();
     }} else audio.pause();
@@ -637,27 +646,36 @@ def waveform_player_html(
   }});
   audio.addEventListener("pause", () => setPlaying(false));
   audio.addEventListener("ended", () => setPlaying(false));
-  audio.addEventListener("loadedmetadata", update);
+  audio.addEventListener("loadedmetadata", () => {{
+    if (pendingSeek !== null) audio.currentTime = Math.min(pendingSeek, length());
+    pendingSeek = null;
+    update();
+  }});
   audio.addEventListener("timeupdate", update);
+  const seekAudio = seconds => {{
+    loadAudio();
+    const target = Math.min(length(), Math.max(0, seconds));
+    if (audio.readyState > 0) audio.currentTime = target;
+    else pendingSeek = target;
+    update();
+  }};
   const seekTo = event => {{
     const bounds = seek.getBoundingClientRect();
     const fraction = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
-    audio.currentTime = fraction * length();
-    update();
+    seekAudio(fraction * length());
   }};
   seek.addEventListener("pointerdown", event => {{ seek.setPointerCapture(event.pointerId); seekTo(event); }});
   seek.addEventListener("pointermove", event => {{ if (seek.hasPointerCapture(event.pointerId)) seekTo(event); }});
   seek.addEventListener("pointerup", event => {{ if (seek.hasPointerCapture(event.pointerId)) seek.releasePointerCapture(event.pointerId); }});
   seek.addEventListener("keydown", event => {{
-    let next = audio.currentTime;
+    let next = pendingSeek ?? audio.currentTime;
     if (event.key === "ArrowRight") next += 1;
     else if (event.key === "ArrowLeft") next -= 1;
     else if (event.key === "Home") next = 0;
     else if (event.key === "End") next = length();
     else return;
     event.preventDefault();
-    audio.currentTime = Math.max(0, Math.min(length(), next));
-    update();
+    seekAudio(next);
   }});
   update();
 }})();
