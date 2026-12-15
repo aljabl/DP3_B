@@ -52,7 +52,7 @@ After separation, select a stem and click **Find similar**. The default
 a detectable pitch sequence. Melody matches ordered intervals between notes,
 so the same phrase can match in a different key. Comparisons involving drums
 or stems with no detectable melody use rhythm and timbre.
-Features search compares 15-second windows of the selected stem type. The
+Both search methods compare 15-second windows of the selected stem type. The
 index takes windows from audio already on disk with a 5-second stride and
 includes the final complete window. Search ranks each song by its best match
 and skips sources that cannot supply a full 15 seconds. The results view shows
@@ -65,6 +65,26 @@ clip's stems are ready. You can also run
 `python3 -m dp3.window_index --seconds 15` to build or refresh it offline.
 After changing the feature extractors, update the window index so query and
 candidate features use the same procedure. The index reuses the saved stems.
+
+## Search with MuQ
+
+Install the optional model dependencies with
+`python -m pip install -r requirements-muq.txt`. After separation, select a stem,
+choose **MuQ model** under **Search using**, and click **Find similar**.
+**Features** is the default and uses the full feature library.
+
+MuQ searches only PREVIEWS and USER_ADDED. The first run downloads the
+[MuQ checkpoint](https://huggingface.co/OpenMuQ/MuQ-large-msd-iter)
+(about 1.33 GB, CC BY-NC 4.0). Inference runs locally. Each stem window
+is resampled to mono 24 kHz. The app averages MuQ's final hidden states
+over time and compares normalized vectors by cosine similarity.
+
+Selecting MuQ starts or resumes 15-second indexing in
+the background. Click **Find similar** again to include newly indexed stems.
+Run `python -m dp3.muq_search` to prepare the 15-second index offline. The
+databases in `data/index/muq_15.sqlite3` and `data/index/muq_30.sqlite3`
+reuse completed stems and refresh changed files. MuQ indexing is in progress
+in the local library, and MuQ has yet to be evaluated against the feature search.
 
 ---
 

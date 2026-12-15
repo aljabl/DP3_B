@@ -9,7 +9,7 @@ import sqlite3
 
 import streamlit as st
 
-from dp3 import config
+from dp3 import config, muq_search
 from dp3.crop_window import format_crop_time
 from dp3.graph import render_query_graph
 from dp3.library import SnippetAlreadySaved, catalog_path, correct_song_artist
@@ -109,6 +109,20 @@ def _index_status(index: SimilarityIndex, seconds: int) -> tuple[int, int, int]:
 @st.cache_resource
 def _window_build(data_root: Path) -> WindowBuild:
     return WindowBuild(15, partial(build_window_index, refresh_existing=False))
+
+
+@st.cache_resource
+def _muq_job(data_root: Path, seconds: int) -> WindowBuild:
+    return WindowBuild(seconds, muq_search.build)
+
+
+@st.fragment(run_every=3)
+def _muq_progress(job: WindowBuild, path: Path) -> None:
+    running, _ = job.status()
+    if not running:
+        st.rerun()
+    st.caption(f"Preparing MuQ embeddings… {muq_search.count_stems(path):,} stems indexed. "
+               "You can search the available stems while indexing continues.")
 
 
 @st.fragment(run_every=2)
@@ -450,23 +464,50 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
                 '<div class="selected-label">Selected stem</div>'
                 f'<div class="selected-name">{selected_stem.capitalize()}</div>'
             )
-            base_index, ready = _prepare_short_search(audio_id)
-            search_key = (clip_key, selected_stem, search_seconds, id(base_index))
+            method = st.radio("Search using", ("Features", "MuQ model"), horizontal=True,
+                              key="search_method")
+            use_muq = method == "MuQ model"
+            base_index, ready = None, True
+            if use_muq:
+                try:
+                    base_index = get_similarity_index()
+                    job = _muq_job(base_index.data_root, search_seconds)
+                    job.request(base_index)
+                    running, error = job.status()
+                    if running:
+                        _muq_progress(job, muq_search.index_path(base_index.data_root, search_seconds))
+                    elif error:
+                        st.error(f"MuQ indexing stopped: {error}")
+                        if st.button("Retry MuQ indexing"):
+                            job.request(base_index, retry=True)
+                            st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not prepare MuQ search: {exc}")
+                    ready = False
+            else:
+                base_index, ready = _prepare_short_search(audio_id)
+            search_key = (clip_key, selected_stem, search_seconds, method, id(base_index), "catalog-playback")
             if st.button("⌕  Find similar", key=f"search_button_{clip_key}",
                          use_container_width=True, disabled=not ready):
-                with st.spinner("Searching for similar stems…"):
+                with st.spinner(f"Searching with {method}…"):
                     try:
-                        query = query_window_descriptors(
-                            upload.clip_bytes, stems[selected_stem], selected_stem,
-                            0.0, search_seconds,
-                        )
-                        index = get_window_index(selected_stem, base_index, search_seconds)
-                        found = index.search(
-                            selected_stem, query, upload=upload, limit=500,
-                            distinct_songs=True,
-                            query_stem_bytes=stems[selected_stem],
-                        )
-                        searches[search_key] = found
+                        if use_muq:
+                            found = muq_search.search(
+                                base_index, stems[selected_stem], selected_stem, search_seconds, upload,
+                            )
+                            searches[search_key] = found
+                        else:
+                            query = query_window_descriptors(
+                                upload.clip_bytes, stems[selected_stem], selected_stem,
+                                0.0, search_seconds,
+                            )
+                            index = get_window_index(selected_stem, base_index, search_seconds)
+                            found = index.search(
+                                selected_stem, query, upload=upload, limit=500,
+                                distinct_songs=True,
+                                query_stem_bytes=stems[selected_stem],
+                            )
+                            searches[search_key] = found
                     except Exception as exc:
                         st.error(f"Could not search this stem: {exc}")
         focus = (upload.clip_start_seconds or 0.0, float(search_seconds))
