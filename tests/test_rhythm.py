@@ -5,6 +5,7 @@ import unittest
 import numpy as np
 
 from dp3 import config
+from dp3.features import FeatureExtractor
 from dp3.rhythm import GROOVE_END, PERIODICITY_END, RhythmExtractor
 
 
@@ -19,6 +20,29 @@ class RhythmTests(unittest.TestCase):
                 strength = (1.0 if beat % 4 == 0 else 0.2) if accents else 1.0
                 audio[position:position + 150] += strength * np.hanning(150)
         return audio
+
+    def test_subdivision_correction_keeps_reliably_accented_phase(self) -> None:
+        extractor = FeatureExtractor()
+        frames = np.arange(5, 505, 10)
+        bpm = 60 * config.ANALYSIS_SR / (config.HOP * 10)
+        for subdivision in (2, 3):
+            with self.subTest(subdivision=subdivision):
+                onset = np.zeros(510, dtype=np.float32)
+                onset[frames] = 0.55
+                onset[frames[1::subdivision]] = 1.0
+                tempo, corrected = extractor._check_subdivisions(onset, bpm, frames)
+                np.testing.assert_array_equal(corrected, frames[1::subdivision])
+                self.assertAlmostEqual(tempo, bpm / subdivision)
+
+    def test_subdivision_correction_keeps_a_fast_steady_pulse(self) -> None:
+        extractor = FeatureExtractor()
+        frames = np.arange(5, 505, 10)
+        bpm = 60 * config.ANALYSIS_SR / (config.HOP * 10)
+        onset = np.zeros(510, dtype=np.float32)
+        onset[frames] = 1.0
+        tempo, corrected = extractor._check_subdivisions(onset, bpm, frames)
+        self.assertEqual(tempo, bpm)
+        np.testing.assert_array_equal(corrected, frames)
 
     def test_four_beat_accents_produce_confident_meter(self) -> None:
         extractor = RhythmExtractor()

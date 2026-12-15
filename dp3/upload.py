@@ -10,14 +10,12 @@ import av
 import numpy as np
 import soundfile as sf
 
+from .config import SEARCH_CLIP_SECONDS
 
 CLIP_SECONDS = 30
 CLIP_TOLERANCE_SECONDS = 0.1  # Account for encoder padding in 30-second previews.
-MIME_TYPES = {
-    ".wav": "audio/wav", ".mp3": "audio/mpeg",
-    ".m4a": "audio/mp4", ".mp4": "audio/mp4", ".caf": "audio/x-caf",
-}
 ALAC_SUFFIXES = frozenset({".m4a", ".mp4", ".caf"})
+AUDIO_SUFFIXES = ALAC_SUFFIXES | {".wav", ".mp3"}
 
 
 class AudioUploadError(ValueError):
@@ -30,10 +28,8 @@ class UploadedAudio:
     source_bytes: bytes
     sample_rate: int
     frames: int
-    mime_type: str
     clip_bytes: bytes | None = None
     clip_start_seconds: float | None = None
-    playback_bytes: bytes | None = None
     artist: str | None = None
     title: str | None = None
     clip_seconds: int = CLIP_SECONDS
@@ -47,6 +43,10 @@ class UploadedAudio:
     @property
     def display_artist(self) -> str:
         return self.artist or "Unknown Artist"
+
+    @property
+    def display_title(self) -> str:
+        return self.title or Path(self.name).stem
 
 
 def normalize_artist(value: str | None) -> str | None:
@@ -143,11 +143,6 @@ def song_tags_from_media(source: bytes | Path) -> tuple[str | None, str | None]:
         return None, None
 
 
-def artist_from_media(source: bytes | Path) -> str | None:
-    """Read an artist tag without decoding the audio stream."""
-    return song_tags_from_media(source)[1]
-
-
 def _audio_buffer(data: bytes, name: str) -> BytesIO:
     buffer = BytesIO(data)
     buffer.name = name
@@ -157,7 +152,7 @@ def _audio_buffer(data: bytes, name: str) -> BytesIO:
 def inspect_audio(name: str, data: bytes) -> UploadedAudio:
     """Read metadata from an in-memory WAV, MP3, or ALAC upload."""
     suffix = Path(name).suffix.lower()
-    if suffix not in MIME_TYPES:
+    if suffix not in AUDIO_SUFFIXES:
         raise AudioUploadError("Choose a WAV, MP3, or ALAC file (.m4a, .mp4, or .caf).")
     if not data:
         raise AudioUploadError("The selected file is empty.")
@@ -184,7 +179,7 @@ def inspect_audio(name: str, data: bytes) -> UploadedAudio:
                     raise AudioUploadError("The selected file contains no playable audio.")
                 tagged_title, tagged_artist = _song_tags_from_container(container)
                 title, artist = song_identity(name, tagged_title, tagged_artist)
-                return UploadedAudio(name, data, sample_rate, frames, MIME_TYPES[suffix],
+                return UploadedAudio(name, data, sample_rate, frames,
                                      artist=artist, title=title)
         except AudioUploadError:
             raise
@@ -202,7 +197,6 @@ def inspect_audio(name: str, data: bytes) -> UploadedAudio:
                 source_bytes=data,
                 sample_rate=audio.samplerate,
                 frames=audio.frames,
-                mime_type=MIME_TYPES[suffix],
                 artist=artist,
                 title=title,
             )
@@ -252,13 +246,11 @@ def _decode_alac(upload: UploadedAudio, start_frame: int = 0,
         raise AudioUploadError("This ALAC file could not be decoded as audio.") from exc
 
 
-def source_audio_for_playback(upload: UploadedAudio) -> tuple[bytes, str]:
-    """Return browser-playable source audio, decoding ALAC once per session."""
-    if Path(upload.name).suffix.lower() not in ALAC_SUFFIXES:
-        return upload.source_bytes, upload.mime_type
-    if upload.playback_bytes is None:
-        upload.playback_bytes = _decode_alac(upload)
-    return upload.playback_bytes, "audio/wav"
+def wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
+    """Encode PCM WAV from an array of frames by channels."""
+    output = BytesIO()
+    sf.write(output, samples, sample_rate, format="WAV", subtype="PCM_16")
+    return output.getvalue()
 
 
 def crop_audio(upload: UploadedAudio, start_seconds: float,
@@ -283,9 +275,7 @@ def crop_audio(upload: UploadedAudio, start_seconds: float,
         if len(samples) != clip_frames:
             raise AudioUploadError(f"The full {duration_seconds}-second crop could not be decoded.")
 
-        output = BytesIO()
-        sf.write(output, samples, upload.sample_rate, format="WAV", subtype="PCM_16")
-        return output.getvalue()
+        return wav_bytes(samples, upload.sample_rate)
     except (sf.LibsndfileError, OSError) as exc:
         raise AudioUploadError("The crop could not be decoded as audio.") from exc
 
@@ -302,11 +292,31 @@ def whole_clip_audio(upload: UploadedAudio, duration_seconds: int | None = CLIP_
     try:
         with sf.SoundFile(_audio_buffer(upload.source_bytes, upload.name)) as audio:
             samples = audio.read(dtype="float32", always_2d=True)
-        output = BytesIO()
-        sf.write(output, samples, upload.sample_rate, format="WAV", subtype="PCM_16")
-        return output.getvalue()
+        return wav_bytes(samples, upload.sample_rate)
     except (sf.LibsndfileError, OSError) as exc:
         raise AudioUploadError("This file could not be decoded as audio.") from exc
+
+
+def prepare_search_clip(upload: UploadedAudio, *, stored: bool = False) -> None:
+    """Prepare exactly one 15-second query from a new upload or stored audio."""
+    seconds = SEARCH_CLIP_SECONDS
+    duration = upload.duration_seconds
+    if duration < seconds - CLIP_TOLERANCE_SECONDS or (
+        not stored and duration > seconds + CLIP_TOLERANCE_SECONDS
+    ):
+        raise AudioUploadError(f"Upload a {seconds}-second audio snippet.")
+    if duration >= seconds:
+        clip = crop_audio(upload, 0.0, seconds)
+    else:
+        # Handle small frame-count differences at audio container boundaries.
+        samples, rate = sf.read(BytesIO(whole_clip_audio(upload, None)),
+                                dtype="float32", always_2d=True)
+        frames = seconds * rate
+        clip = wav_bytes(np.pad(samples[:frames], ((0, max(0, frames - len(samples))), (0, 0))),
+                         rate)
+    upload.clip_bytes = clip
+    upload.clip_seconds = seconds
+    upload.clip_start_seconds = 0.0
 
 
 def bytes_match_file(path: Path, data: bytes) -> bool:

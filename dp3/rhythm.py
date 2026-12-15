@@ -140,6 +140,8 @@ class RhythmExtractor:
         if not np.any(onsets):
             return np.zeros(config.RHYTHM_DIM, np.float32)
         periodicity = self._periodicity(onsets)
+        if len(context.beat_times) < 2:
+            return np.pad(periodicity, (0, config.RHYTHM_DIM - len(periodicity)))
         groove, density, syncopation = self._groove(onsets, context.beat_times)
         tempo = float(np.clip(context.tempo, 40, 240))
         octave_phase = 2 * np.pi * np.log2(tempo / 60)

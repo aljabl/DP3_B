@@ -1,16 +1,14 @@
 """Render stem search results as a query-centered star graph."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from html import escape
 from math import atan2, cos, degrees, gcd, radians, sin
-from typing import Protocol, Sequence
+from typing import TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from .search import SearchResult
 
-class GraphResult(Protocol):
-    title: str
-    display_artist: str
-    stem: str
-    similarity: float
 
 
 @dataclass(frozen=True)
@@ -82,7 +80,7 @@ def render_query_graph(
     query_title: str,
     query_artist: str,
     selected_stem: str,
-    results: Sequence[GraphResult],
+    results: Sequence["SearchResult"],
 ) -> str:
     """Return a star graph with one accessible song node per result."""
     positions = node_positions([result.similarity for result in results])
@@ -93,12 +91,13 @@ def render_query_graph(
         '></span>'
         for position in positions
     )
+
     nodes = []
     for rank, (result, position) in enumerate(zip(results, positions), 1):
         detail = (f"Rank {rank}: {result.title} by {result.display_artist}; "
                   f"{result.stem} stem; similarity {result.similarity:.3f}")
-        window_start = getattr(result, "match_start_seconds", None)
-        window_duration = getattr(result, "match_duration_seconds", None)
+        window_start = result.match_start_seconds
+        window_duration = result.match_duration_seconds
         if window_start is not None and window_duration is not None:
             detail += (f"; matching {_time_label(window_start)}–"
                        f"{_time_label(window_start + window_duration)}")

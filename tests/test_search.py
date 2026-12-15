@@ -4,12 +4,14 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 import soundfile as sf
 
-from dp3.search import SearchError, SimilarityIndex
+from dp3 import config
+from dp3.search import SearchError, SearchResult, SimilarityIndex, _refine_window_results
 from dp3.upload import inspect_audio, whole_clip_audio
 
 
@@ -23,6 +25,82 @@ def wav_bytes(amplitude: float) -> bytes:
 
 
 class SearchTests(unittest.TestCase):
+    def test_rhythm_slide_finds_shifted_stem_in_a_different_mix(self) -> None:
+        rate = config.ANALYSIS_SR
+        size = 15 * rate
+        offset = 111 * config.HOP
+        rng = np.random.default_rng(23)
+        envelope = np.zeros(size)
+        for time in (0.24, 0.91, 1.6, 2.1, 3.5, 4.2, 6.25, 6.6, 7.8, 8.9, 10.3, 12.0, 14.5):
+            first = round(time * rate)
+            envelope[first:first + 1024] = np.hanning(1024)
+        phase = 2 * np.pi * 430 * np.arange(size) / rate
+        original = 0.5 * envelope * np.sin(phase)
+        shifted = np.zeros(20 * rate)
+        shifted[offset:offset + size] = 0.5 * envelope * np.cos(phase)
+        query_mix = BytesIO()
+        query_stem = BytesIO()
+        sf.write(query_mix, original + rng.uniform(-0.1, 0.1, size), rate, format="WAV")
+        sf.write(query_stem, original, rate, format="WAV")
+
+        with TemporaryDirectory() as tmp:
+            mix_path, stem_path = Path(tmp) / "mix.wav", Path(tmp) / "other.flac"
+            sf.write(mix_path, shifted + rng.uniform(-0.1, 0.1, len(shifted)), rate)
+            sf.write(stem_path, shifted, rate)
+            results = [SearchResult("previews", "song", "other", 0.2, mix_path, stem_path,
+                                    match_start_seconds=0.0, match_duration_seconds=15.0)]
+            query = {facet: np.ones(2, np.float32) for facet in ("rhythm", "timbre")}
+            scaling = {facet: (np.zeros(2), np.ones(2)) for facet in query}
+            with patch("dp3.search.FeatureExtractor.analyze_search_window",
+                       return_value={"other": query}) as extract:
+                _refine_window_results(results, query_mix.getvalue(), query_stem.getvalue(),
+                                       query, scaling, compare_melody=False)
+            extract.assert_called_once()
+            self.assertAlmostEqual(results[0].similarity, 1)
+            self.assertAlmostEqual(results[0].match_start_seconds, offset / rate,
+                                   delta=config.HOP / rate)
+            self.assertEqual(results[0].match_duration_seconds, 15.0)
+
+    def test_short_query_does_not_replace_a_window_with_partial_overlap(self) -> None:
+        rate = config.ANALYSIS_SR
+        rng = np.random.default_rng(5)
+        source = rng.uniform(-0.5, 0.5, round(32.5 * rate))
+        query_mix = BytesIO()
+        sf.write(query_mix, source[:15 * rate], rate, format="WAV")
+        upload = inspect_audio("query.wav", query_mix.getvalue())
+        upload.clip_seconds = 15
+        upload.clip_start_seconds = 0.0
+        upload.clip_bytes = query_mix.getvalue()
+        query_stem = BytesIO()
+        sf.write(query_stem, np.full(15 * rate, 0.2), rate, format="WAV")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, mix in (("Overlap", source[round(2.5 * rate):]),
+                              ("Unrelated", rng.uniform(-0.5, 0.5, 30 * rate))):
+                path = root / "audio" / "previews" / f"{name}.wav"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                sf.write(path, mix, rate)
+                stem = root / "stems" / "previews" / name / "other.flac"
+                stem.parent.mkdir(parents=True)
+                sf.write(stem, np.full(30 * rate, 0.2), rate)
+            rows = pd.DataFrame([
+                {"dataset": "previews", "track_id": name, "stem": "other", "status": "ok",
+                 "row": position, "window_start_seconds": 0, "window_duration_seconds": 15}
+                for position, name in enumerate(("Overlap", "Unrelated"))
+            ])
+            vectors = np.array([[0.1, 1], [0.2, 1]], dtype=np.float32)
+            index = SimilarityIndex(rows, {"timbre": vectors, "rhythm": vectors}, root)
+            query = {facet: vectors[1] for facet in index.vectors}
+
+            baseline = index.search("other", query, upload=upload, limit=2)
+            self.assertEqual([result.track_id for result in baseline], ["Unrelated", "Overlap"])
+            with patch("dp3.search.FeatureExtractor.analyze_search_window") as analyze:
+                results = index.search("other", query, upload=upload, limit=2,
+                                       query_stem_bytes=query_stem.getvalue())
+                analyze.assert_not_called()
+            self.assertEqual(results, baseline)
+            self.assertEqual(results[1].match_duration_seconds, 15)
+
     def test_returns_three_playable_same_stem_matches(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -64,7 +142,7 @@ class SearchTests(unittest.TestCase):
             with self.assertRaisesRegex(SearchError, "index is missing"):
                 SimilarityIndex.load(Path(tmp))
 
-    def test_all_stems_uses_matched_stem_audio_and_excludes_source(self) -> None:
+    def test_search_excludes_other_stem_types_and_the_source(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             tracks = (("Self", "drums"), ("DrumMatch", "drums"),
@@ -89,16 +167,10 @@ class SearchTests(unittest.TestCase):
             upload.clip_start_seconds = 0.0
 
             query = {"timbre": vectors[0], "rhythm": vectors[0]}
-            same_stem = index.search("drums", query, upload=upload)
-            all_stems = index.search("drums", query, upload=upload, all_stems=True)
+            results = index.search("drums", query, upload=upload)
 
-            self.assertEqual([(result.track_id, result.stem) for result in same_stem],
-                             [("DrumMatch", "drums")])
-            self.assertEqual([result.track_id for result in all_stems],
-                             ["VocalMatch", "DrumMatch", "BassMatch"])
-            self.assertEqual([result.stem_path.name for result in all_stems],
-                             ["vocals.flac", "drums.flac", "bass.flac"])
-            self.assertNotIn("Self", [result.track_id for result in all_stems])
+            self.assertEqual([(result.track_id, result.stem, result.stem_path.name) for result in results],
+                             [("DrumMatch", "drums", "drums.flac")])
 
     def test_timbre_and_rhythm_contribute_equally(self) -> None:
         with TemporaryDirectory() as tmp:

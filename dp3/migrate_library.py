@@ -9,7 +9,7 @@ from uuid import uuid4
 from . import config
 from .library import (_read_songs, audio_destination, audio_moves, claim_song, find_song,
                       library_writer, record_snippet, relocate_snippet, remove_old_audio)
-from .upload import (ALAC_SUFFIXES, CLIP_SECONDS, CLIP_TOLERANCE_SECONDS, MIME_TYPES,
+from .upload import (AUDIO_SUFFIXES, CLIP_SECONDS, CLIP_TOLERANCE_SECONDS,
                      inspect_audio, normalize_artist, saved_audio_path, song_identity)
 
 
@@ -55,7 +55,7 @@ def _legacy_clips(data_root: Path, registered: set[str], known_audio: set[Path],
     # Some early uploads have audio files without a feature record.
     for audio in sorted(set(audio_root.glob("*")) | set(audio_root.glob("*/*"))):
         if (not audio.is_file() or audio in known_audio
-                or audio.suffix.lower() not in MIME_TYPES.keys() | ALAC_SUFFIXES):
+                or audio.suffix.lower() not in AUDIO_SUFFIXES):
             continue
         try:
             upload = inspect_audio(audio.name, audio.read_bytes())

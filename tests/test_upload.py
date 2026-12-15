@@ -3,6 +3,7 @@
 from functools import partial
 from io import BytesIO
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -13,12 +14,10 @@ import soundfile as sf
 from streamlit.testing.v1 import AppTest
 
 from dp3 import config
-from dp3.crop_window import waveform_peaks
 from dp3.library import catalog_path, catalog_snippets, claim_song, library_writer
 from dp3.save_audio import save_and_index_upload, save_uploaded_audio
 from dp3.stem_service import load_or_separate
-from dp3.upload import (AudioUploadError, crop_audio, inspect_audio, song_identity,
-                        source_audio_for_playback)
+from dp3.upload import AudioUploadError, crop_audio, inspect_audio, song_identity, whole_clip_audio
 
 
 APP_PATH = Path(__file__).resolve().parents[1] / "dp3" / "app.py"
@@ -80,36 +79,35 @@ class UploadTests(unittest.TestCase):
         self.assertNotEqual(revision, _catalog_index_revision(path, _file_version(path)))
 
     def test_library_restores_saved_clips_and_metadata_after_restart(self) -> None:
+        from dp3.sidebar_library import save_sidebar_clip
+
+        legacy = inspect_audio("legacy.wav", audio_bytes(30))
+        legacy.clip_bytes = legacy.source_bytes
+        legacy.clip_start_seconds = 2.0
+        save_sidebar_clip(self.data_root, "legacy", legacy)
+
         app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].set_value([
-            ("short.wav", audio_bytes(19), "audio/wav"),
-            ("unfinished.wav", audio_bytes(35), "audio/wav"),
-            ("long.wav", audio_bytes(31), "audio/wav"),
-        ]).run()
-        crop_key = next(key for key in app.session_state if key.startswith("crop_window_"))
-        app.session_state[crop_key] = {"start": 1.0}
-        app.run()
-        next(button for button in app.button if button.label == "Save this 30-second crop").click().run()
+        app.get("file_uploader")[0].upload("new.wav", audio_bytes(15), "audio/wav").run()
         next(field for field in app.text_input if field.label == "Artist").set_value("Saved Artist").run()
 
         restarted = AppTest.from_file(str(APP_PATH)).run()
         self.assertFalse(restarted.exception)
         clips = {upload.title: upload for upload in restarted.session_state["audio_uploads"].values()}
-        self.assertEqual(set(clips), {"short", "long"})
-        saved = clips["long"]
-        self.assertEqual(saved.artist, "Saved Artist")
-        self.assertEqual(saved.duration_seconds, 30)
-        self.assertEqual(saved.original_clip_start, 1.0)
-        with sf.SoundFile(BytesIO(saved.clip_bytes)) as audio:
-            self.assertAlmostEqual(audio.read(1)[0], 1 / 32)
+        self.assertEqual(set(clips), {"legacy", "new"})
+        self.assertEqual(clips["new"].artist, "Saved Artist")
+        self.assertEqual(clips["legacy"].duration_seconds, 30)
+        self.assertEqual(clips["legacy"].original_clip_start, 2.0)
+        for upload in clips.values():
+            self.assertEqual(upload.clip_seconds, 15)
+            with sf.SoundFile(BytesIO(upload.clip_bytes)) as audio:
+                self.assertEqual(audio.frames, 15 * SAMPLE_RATE)
+        with sqlite3.connect(catalog_path(self.data_root)) as connection:
+            length, audio = connection.execute(
+                "SELECT length, audio FROM sidebar_clips WHERE id='legacy'"
+            ).fetchone()
+        self.assertEqual(length, 30)
+        self.assertEqual(audio, legacy.source_bytes)
         self.assertEqual(catalog_snippets(self.data_root), {})
-
-        restarted.get("file_uploader")[0].upload("long.wav", audio_bytes(31), "audio/wav").run()
-        reattached = next(item for item in restarted.session_state["audio_uploads"].values()
-                          if item.title == "long")
-        self.assertEqual(reattached.duration_seconds, 31)
-        self.assertEqual(reattached.clip_start_seconds, 1.0)
-        self.assertEqual(reattached.clip_bytes, saved.clip_bytes)
 
     def test_filename_artist_is_split_from_title(self) -> None:
         examples = (
@@ -171,13 +169,11 @@ class UploadTests(unittest.TestCase):
         app = AppTest.from_file(str(APP_PATH)).run()
         app.get("file_uploader")[0].upload("lossless.m4a", source, "audio/mp4").run()
         self.assertFalse(app.exception)
-        session_upload = next(iter(app.session_state["audio_uploads"].values()))
-        self.assertIsNone(session_upload.clip_bytes)
-        self.assertTrue(any(button.label == "Save this 30-second crop" for button in app.button))
+        self.assertFalse(app.session_state["audio_uploads"])
+        self.assertIn("15-second", app.error[0].value)
 
     def test_alac_exact_and_short_playback(self) -> None:
         exact = inspect_audio("exact.m4a", alac_bytes(30))
-        from dp3.upload import whole_clip_audio
         exact.clip_bytes = whole_clip_audio(exact)
         with sf.SoundFile(BytesIO(exact.clip_bytes)) as audio:
             self.assertEqual(audio.frames, 30 * SAMPLE_RATE)
@@ -186,23 +182,22 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(path.name, "Exact ALAC.wav")
             self.assertEqual(path.read_bytes(), exact.clip_bytes)
         short = inspect_audio("short.m4a", alac_bytes(29))
-        playable, mime_type = source_audio_for_playback(short)
-        self.assertEqual(mime_type, "audio/wav")
-        self.assertIs(playable, source_audio_for_playback(short)[0])
-        with sf.SoundFile(BytesIO(playable)) as audio:
+        with sf.SoundFile(BytesIO(whole_clip_audio(short, None))) as audio:
+            self.assertEqual(audio.format, "WAV")
             self.assertEqual(audio.frames, 29 * SAMPLE_RATE)
         with self.assertRaisesRegex(AudioUploadError, "does not contain ALAC"):
             inspect_audio("aac.m4a", audio_bytes(30))
 
         app = AppTest.from_file(str(APP_PATH)).run()
         app.get("file_uploader")[0].set_value([
-            ("exact.m4a", exact.source_bytes, "audio/mp4"),
+            ("ready.m4a", alac_bytes(15), "audio/mp4"),
             ("short.m4a", short.source_bytes, "audio/mp4"),
         ]).run()
         self.assertFalse(app.exception)
-        uploads = {item.name: item for item in app.session_state["audio_uploads"].values()}
-        self.assertIsNotNone(uploads["exact.m4a"].clip_bytes)
-        self.assertIsNotNone(uploads["short.m4a"].clip_bytes)
+        accepted, = app.session_state["audio_uploads"].values()
+        self.assertEqual(accepted.name, "ready.m4a")
+        self.assertEqual(sf.info(BytesIO(accepted.clip_bytes)).frames, 15 * SAMPLE_RATE)
+        self.assertIn("short.m4a", app.error[0].value)
 
     def test_alac_caf_container_is_accepted(self) -> None:
         upload = inspect_audio(
@@ -213,133 +208,26 @@ class UploadTests(unittest.TestCase):
         with sf.SoundFile(BytesIO(clip)) as audio:
             self.assertLess(abs(audio.frames - upload.frames), 0.1 * upload.sample_rate)
 
-    def test_long_upload_requires_saved_crop_and_remains_in_session(self) -> None:
+    def test_only_fifteen_second_uploads_enter_the_library(self) -> None:
         app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].upload("song.wav", audio_bytes(31), "audio/wav").run()
-
-        self.assertFalse(app.exception)
-        upload = next(iter(app.session_state["audio_uploads"].values()))
-        self.assertIsNone(upload.clip_bytes)
-        self.assertFalse(any(button.key.startswith("choose_audio_") for button in app.button))
-        self.assertTrue(any(button.label == "Save this 30-second crop" for button in app.button))
-        self.assertFalse(app.checkbox)
-
-        crop_key = next(key for key in app.session_state if key.startswith("crop_window_"))
-        peaks = waveform_peaks(upload)
-        self.assertEqual(len(peaks), 96)
-        self.assertLess(peaks[0], peaks[-1])
-        app.session_state[crop_key] = {"start": 1.0}
-        app.run()
-        next(button for button in app.button if button.label == "Save this 30-second crop").click().run()
-        self.assertFalse(app.exception)
-        self.assertEqual(upload.clip_start_seconds, 1.0)
-        self.assertTrue(any(button.key.startswith("choose_audio_") for button in app.button))
-        self.assertFalse(any(button.label == "Save this 30-second crop" for button in app.button))
-        self.assertFalse(app.checkbox[0].disabled)
-        self.assertIn("0:30", [caption.value for caption in app.caption])
-        with sf.SoundFile(BytesIO(upload.clip_bytes)) as clip:
-            self.assertEqual(clip.frames, 30 * SAMPLE_RATE)
-            self.assertAlmostEqual(clip.read(1)[0], 1 / 32, places=3)
-
-        app.session_state[crop_key] = {"start": 0.0}
-        app.run()
-        self.assertFalse(app.checkbox)
-        self.assertTrue(any(button.label == "Save this 30-second crop" for button in app.button))
-        self.assertEqual(upload.clip_start_seconds, 1.0)
-
-        app.get("file_uploader")[0].clear().run()
-        self.assertEqual(len(app.session_state["audio_uploads"]), 1)
-        self.assertIsNotNone(upload.clip_bytes)
-
-    def test_fifteen_second_length_is_chosen_during_cropping(self) -> None:
-        app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].upload("song.wav", audio_bytes(31), "audio/wav").run()
-        upload = next(iter(app.session_state["audio_uploads"].values()))
-
-        self.assertEqual(app.radio[0].label, "Crop length")
-        app.radio[0].set_value(15).run()
-        self.assertTrue(any(button.label == "Save this 15-second crop" for button in app.button))
-        crop_key = next(key for key in app.session_state if key.startswith("crop_window_")
-                        and key.endswith("_15"))
-        app.session_state[crop_key] = {"start": 10.0}
-        app.run()
-        next(button for button in app.button if button.label == "Save this 15-second crop").click().run()
-
-        self.assertFalse(app.exception)
-        self.assertEqual(upload.clip_seconds, 15)
-        self.assertEqual(upload.clip_start_seconds, 10.0)
-        with sf.SoundFile(BytesIO(upload.clip_bytes)) as clip:
-            self.assertEqual(clip.frames, 15 * SAMPLE_RATE)
-            self.assertAlmostEqual(clip.read(1)[0], 10 / 32, places=3)
-        self.assertFalse(app.checkbox[0].disabled)
-        self.assertIn("0:15", [caption.value for caption in app.caption])
-        self.assertFalse(any(radio.label == "Search excerpt" for radio in app.radio))
-        with TemporaryDirectory() as temporary:
-            with self.assertRaisesRegex(AudioUploadError, "30-second crop"):
-                save_uploaded_audio(upload, "Short query", directory=Path(temporary))
-
-    def test_exact_fifteen_second_upload_is_ready_for_separation(self) -> None:
-        app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].upload("short.wav", audio_bytes(15), "audio/wav").run()
-        upload = next(iter(app.session_state["audio_uploads"].values()))
-
-        self.assertFalse(app.exception)
-        self.assertEqual(app.radio[0].value, 15)
-        self.assertEqual(upload.clip_seconds, 15)
-        self.assertIsNotNone(upload.clip_bytes)
-        self.assertTrue(any(button.label.startswith("Separate into") for button in app.button))
-        self.assertFalse(any(button.label.startswith("Save this") for button in app.button))
-        self.assertFalse(app.checkbox[0].disabled)
-
-    def test_switching_back_to_full_length_restores_exact_upload(self) -> None:
-        app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].upload("song.wav", audio_bytes(30), "audio/wav").run()
-        upload = next(iter(app.session_state["audio_uploads"].values()))
-        app.radio[0].set_value(15).run()
-        next(button for button in app.button if button.label == "Save this 15-second crop").click().run()
-        self.assertEqual(upload.clip_seconds, 15)
-
-        app.radio[0].set_value(30).run()
-        self.assertFalse(app.exception)
-        self.assertEqual(upload.clip_seconds, 30)
-        with sf.SoundFile(BytesIO(upload.clip_bytes)) as clip:
-            self.assertEqual(clip.frames, 30 * SAMPLE_RATE)
-        self.assertFalse(any(button.label.startswith("Save this") for button in app.button))
-        self.assertFalse(app.checkbox[0].disabled)
-        self.assertIn("0:30", [caption.value for caption in app.caption])
-
-    def test_thirty_seconds_or_less_appears_in_library_on_upload(self) -> None:
-        app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].set_value(
-            [
-                ("ready.mp3", audio_bytes(30, format="MP3"), "audio/mpeg"),
-                ("short.wav", audio_bytes(29), "audio/wav"),
-                ("brief.wav", audio_bytes(8), "audio/wav"),
-            ]
-        ).run()
+        app.get("file_uploader")[0].set_value([
+            ("ready.mp3", audio_bytes(15, format="MP3"), "audio/mpeg"),
+            ("exact.wav", audio_bytes(15), "audio/wav"),
+            ("short.wav", audio_bytes(8), "audio/wav"),
+            ("long.wav", audio_bytes(30), "audio/wav"),
+        ]).run()
 
         self.assertFalse(app.exception)
         uploads = {upload.name: upload for upload in app.session_state["audio_uploads"].values()}
-        self.assertEqual(len(uploads), 3)
-        for name, seconds in (("ready.mp3", 30), ("short.wav", 29), ("brief.wav", 8)):
-            with sf.SoundFile(BytesIO(uploads[name].clip_bytes)) as clip:
-                self.assertEqual(clip.frames, seconds * SAMPLE_RATE)
-        self.assertEqual({button.label for button in app.button if button.key.startswith("choose_audio_")},
-                         {"ready", "short", "brief"})
-        self.assertFalse(any(button.label.startswith("Save this") for button in app.button))
-
-    def test_multiple_long_uploads_can_be_cropped_independently(self) -> None:
-        app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].set_value([
-            ("first.wav", audio_bytes(31), "audio/wav"),
-            ("second.wav", audio_bytes(32), "audio/wav"),
-        ]).run()
-        next(button for button in app.button if button.label == "Crop first").click().run()
-        next(button for button in app.button if button.label == "Save this 30-second crop").click().run()
-        self.assertFalse(app.exception)
-        self.assertEqual([button.label for button in app.button if button.key.startswith("choose_audio_")],
-                         ["first"])
-        self.assertTrue(any(button.label == "Crop second" for button in app.button))
+        self.assertEqual(set(uploads), {"ready.mp3", "exact.wav"})
+        for upload in uploads.values():
+            self.assertEqual(upload.clip_seconds, 15)
+            self.assertEqual(sf.info(BytesIO(upload.clip_bytes)).frames, 15 * SAMPLE_RATE)
+        self.assertEqual(len(app.error), 2)
+        self.assertTrue(all("15-second" in error.value for error in app.error))
+        self.assertFalse(any(radio.label == "Crop length" for radio in app.radio))
+        self.assertTrue(any(button.label == "Separate into 4 stems" for button in app.button))
+        self.assertIn("0:15", [caption.value for caption in app.caption])
 
     def test_invalid_and_short_audio_cannot_be_cropped(self) -> None:
         with self.assertRaises(AudioUploadError):
@@ -348,35 +236,20 @@ class UploadTests(unittest.TestCase):
         with self.assertRaises(AudioUploadError):
             crop_audio(short, 0)
 
-    def test_preview_just_under_30_seconds_is_accepted(self) -> None:
-        output = BytesIO()
-        sf.write(output, np.zeros(30 * SAMPLE_RATE - 200), SAMPLE_RATE, format="WAV")
-        app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].upload("preview.wav", output.getvalue(), "audio/wav").run()
+    def test_encoder_padding_is_normalized_to_fifteen_seconds(self) -> None:
+        from dp3.upload import prepare_search_clip
 
-        self.assertFalse(app.exception)
-        upload = next(iter(app.session_state["audio_uploads"].values()))
-        self.assertIsNotNone(upload.clip_bytes)
-        self.assertTrue(any(button.label.startswith("Separate into") for button in app.button))
-        self.assertFalse(any(button.label.startswith("Save this") for button in app.button))
-
-    def test_upload_just_over_30_seconds_stays_outside_library_until_cropped(self) -> None:
-        output = BytesIO()
-        sf.write(output, np.zeros(30 * SAMPLE_RATE + 200), SAMPLE_RATE, format="WAV")
-        app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].upload("over-limit.wav", output.getvalue(), "audio/wav").run()
-
-        self.assertFalse(any(button.key.startswith("choose_audio_") for button in app.button))
-        next(button for button in app.button if button.label == "Save this 30-second crop").click().run()
-        self.assertFalse(app.exception)
-        self.assertTrue(any(button.key.startswith("choose_audio_") for button in app.button))
-        upload = next(iter(app.session_state["audio_uploads"].values()))
-        with sf.SoundFile(BytesIO(upload.clip_bytes)) as clip:
-            self.assertEqual(clip.frames, 30 * SAMPLE_RATE)
+        for offset in (-200, 200):
+            with self.subTest(offset=offset):
+                output = BytesIO()
+                sf.write(output, np.zeros(15 * SAMPLE_RATE + offset), SAMPLE_RATE, format="WAV")
+                upload = inspect_audio("preview.wav", output.getvalue())
+                prepare_search_clip(upload)
+                self.assertEqual(sf.info(BytesIO(upload.clip_bytes)).frames, 15 * SAMPLE_RATE)
 
     def test_separation_uses_four_stems_without_a_model_picker(self) -> None:
         app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].upload("song.wav", audio_bytes(30), "audio/wav").run()
+        app.get("file_uploader")[0].upload("song.wav", audio_bytes(15), "audio/wav").run()
         self.assertFalse(app.exception)
         self.assertFalse(app.selectbox)
         self.assertTrue(any(button.label == "Separate into 4 stems" for button in app.button))
@@ -385,7 +258,7 @@ class UploadTests(unittest.TestCase):
         names = config.STEM_NAMES
         separator = Mock(sample_rate=SAMPLE_RATE)
         separator.separate_array.return_value = ({
-            name: np.full((1, 30 * SAMPLE_RATE), 0.1, np.float32) for name in names
+            name: np.full((1, 15 * SAMPLE_RATE), 0.1, np.float32) for name in names
         }, 0.0)
         extractor = Mock()
         extractor.analyze.return_value = {"stems": {
@@ -403,9 +276,10 @@ class UploadTests(unittest.TestCase):
             with (patch("dp3.app.get_separator", return_value=separator),
                   patch("dp3.app.load_or_separate", separate),
                   patch("dp3.app.DATA_ROOT", root),
+                  patch("dp3.app._prepare_short_search", return_value=(None, False)),
                   patch("dp3.app.save_and_index_upload", save)):
                 app = AppTest.from_string("from dp3.app import main\nmain()").run()
-                app.get("file_uploader")[0].upload("song.wav", audio_bytes(30), "audio/wav").run()
+                app.get("file_uploader")[0].upload("song.wav", audio_bytes(15), "audio/wav").run()
                 separate_key = next(button.key for button in app.button if button.label.startswith("Separate into"))
                 save_key = app.checkbox[0].key
                 columns = app.get("column")
@@ -423,7 +297,7 @@ class UploadTests(unittest.TestCase):
                 app.button(key=separate_key).click().run()
 
                 self.assertFalse(app.exception)
-                self.assertFalse(app.error)
+                self.assertFalse(app.error, [error.value for error in app.error])
                 self.assertTrue(app.button(key=separate_key).disabled)
                 entry, = features.iterdir()
                 self.assertTrue((entry / "vectors.npz").is_file())
@@ -447,13 +321,13 @@ class UploadTests(unittest.TestCase):
                 app.text_input(key=artist_key).set_value("Tiny Jag").run()
                 app.button(key=separate_key).click().run()
                 self.assertFalse(app.exception)
-                self.assertFalse(app.error)
+                self.assertFalse(app.error, [error.value for error in app.error])
                 self.assertTrue(any("already saved" in element.value for element in app.success))
                 self.assertEqual(set(catalog_snippets(root)), {snippet.id})
                 self.assertEqual(catalog_snippets(root)[snippet.id][0].artist, "Tiny Jay")
                 audio = saved.audio_file.read_bytes()
                 next(button for button in app.button if button.label == "Correct saved artist to Tiny Jag").click().run()
-                self.assertFalse(app.error)
+                self.assertFalse(app.error, [error.value for error in app.error])
                 self.assertEqual(set(catalog_snippets(root)), {snippet.id})
                 corrected, moved = catalog_snippets(root)[snippet.id]
                 self.assertEqual(corrected.artist, "Tiny Jag")
@@ -473,13 +347,13 @@ class UploadTests(unittest.TestCase):
     def test_restarted_sidebar_loads_cached_four_stem_separation(self) -> None:
         separator = Mock(sample_rate=SAMPLE_RATE)
         separator.separate_array.return_value = ({
-            name: np.full((1, 30 * SAMPLE_RATE), 0.1, np.float32) for name in config.STEM_NAMES
+            name: np.full((1, 15 * SAMPLE_RATE), 0.1, np.float32) for name in config.STEM_NAMES
         }, 0.0)
         script = "from dp3.app import main\nmain()"
         with (patch("dp3.app.get_separator", return_value=separator),
               patch("dp3.app.load_or_separate", partial(load_or_separate, data_root=self.data_root))):
             app = AppTest.from_string(script).run()
-            app.get("file_uploader")[0].upload("cached.wav", audio_bytes(30), "audio/wav").run()
+            app.get("file_uploader")[0].upload("cached.wav", audio_bytes(15), "audio/wav").run()
             next(button for button in app.button if button.label == "Separate into 4 stems").click().run()
             self.assertEqual(catalog_snippets(self.data_root), {})
 
@@ -491,11 +365,33 @@ class UploadTests(unittest.TestCase):
                                  if button.label == "Separate into 4 stems").disabled)
             separator.separate_array.assert_called_once()
 
+    def test_separating_short_upload_starts_index_before_stem_selection(self) -> None:
+        separator = Mock(sample_rate=SAMPLE_RATE)
+        separator.separate_array.return_value = ({
+            name: np.full((1, 15 * SAMPLE_RATE), 0.1, np.float32) for name in config.STEM_NAMES
+        }, 0.0)
+        job = Mock()
+        job.status.return_value = True, None
+        index = Mock(data_root=self.data_root)
+        with (patch("dp3.app.get_separator", return_value=separator),
+              patch("dp3.app.load_or_separate", partial(load_or_separate, data_root=self.data_root)),
+              patch("dp3.app.get_similarity_index", return_value=index),
+              patch("dp3.app._index_status", return_value=(0, 1, 0)),
+              patch("dp3.app._window_build", return_value=job)):
+            app = AppTest.from_string("from dp3.app import main\nmain()").run()
+            app.get("file_uploader")[0].upload("short.wav", audio_bytes(15), "audio/wav").run()
+            job.request.assert_not_called()
+            next(button for button in app.button if button.label == "Separate into 4 stems").click().run()
+            self.assertFalse(app.exception)
+            job.request.assert_called_with(index)
+            self.assertEqual(catalog_snippets(self.data_root), {})
+            self.assertFalse(any("Find similar" in button.label for button in app.button))
+
     def test_edited_save_title_updates_library_label(self) -> None:
         app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].upload("original.wav", audio_bytes(30), "audio/wav").run()
+        app.get("file_uploader")[0].upload("original.wav", audio_bytes(15), "audio/wav").run()
 
-        title = next(field for field in app.text_input if field.label == "Title for saved audio")
+        title = next(field for field in app.text_input if field.label == "Song title")
         title.set_value("My Library Title").run()
 
         self.assertFalse(app.exception)
@@ -503,53 +399,53 @@ class UploadTests(unittest.TestCase):
         upload = next(iter(app.session_state["audio_uploads"].values()))
         self.assertEqual(upload.name, "original.wav")
 
-    def test_artist_field_updates_song_and_secondary_headings(self) -> None:
+    def test_artist_field_updates_song_and_library_labels(self) -> None:
         app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].upload("original.wav", audio_bytes(30), "audio/wav").run()
+        app.get("file_uploader")[0].upload("original.wav", audio_bytes(15), "audio/wav").run()
         upload = next(iter(app.session_state["audio_uploads"].values()))
-        self.assertTrue(any("<h2 class=\"artist-heading\">Unknown Artist</h2>" in item.value
+        self.assertTrue(any("Play original by Unknown Artist" in item.value
                             for item in app.get("html")))
 
-        artist = next(field for field in app.text_input if field.label == "Artist for saved audio")
+        artist = next(field for field in app.text_input if field.label == "Artist")
         artist.set_value("  My Artist  ").run()
         self.assertFalse(app.exception)
         self.assertEqual(upload.artist, "My Artist")
         html = [item.value for item in app.get("html")]
         self.assertTrue(any("library-artist\">My Artist</h3>" in item for item in html))
-        self.assertTrue(any("<h2 class=\"artist-heading\">My Artist</h2>" in item
+        self.assertTrue(any("Play original by My Artist" in item
                             for item in html))
 
         next(field for field in app.text_input
-             if field.label == "Artist for saved audio").set_value(" ").run()
+             if field.label == "Artist").set_value(" ").run()
         self.assertIsNone(upload.artist)
         self.assertTrue(any("Unknown Artist" in item.value for item in app.get("html")))
 
     def test_filename_artist_populates_save_fields_and_display(self) -> None:
         app = AppTest.from_file(str(APP_PATH)).run()
         app.get("file_uploader")[0].upload(
-            "Boy Afraid (Saro).wav", audio_bytes(30), "audio/wav").run()
+            "Boy Afraid (Saro).wav", audio_bytes(15), "audio/wav").run()
         upload = next(iter(app.session_state["audio_uploads"].values()))
         self.assertEqual(upload.title, "Boy Afraid")
         self.assertEqual(upload.artist, "Saro")
         self.assertTrue(any(button.label == "Boy Afraid" for button in app.button))
         self.assertEqual(next(field.value for field in app.text_input
-                              if field.label == "Title for saved audio"), "Boy Afraid")
+                              if field.label == "Song title"), "Boy Afraid")
         self.assertEqual(next(field.value for field in app.text_input
-                              if field.label == "Artist for saved audio"), "Saro")
+                              if field.label == "Artist"), "Saro")
 
     def test_edited_title_removes_artist_credit(self) -> None:
         app = AppTest.from_file(str(APP_PATH)).run()
-        app.get("file_uploader")[0].upload("song.wav", audio_bytes(30), "audio/wav").run()
+        app.get("file_uploader")[0].upload("song.wav", audio_bytes(15), "audio/wav").run()
         next(field for field in app.text_input
-             if field.label == "Title for saved audio").set_value("Song (Singer)").run()
+             if field.label == "Song title").set_value("Song (Singer)").run()
 
         upload = next(iter(app.session_state["audio_uploads"].values()))
         self.assertEqual(upload.title, "Song")
         self.assertEqual(upload.artist, "Singer")
         self.assertEqual(next(field.value for field in app.text_input
-                              if field.label == "Title for saved audio"), "Song")
+                              if field.label == "Song title"), "Song")
         self.assertEqual(next(field.value for field in app.text_input
-                              if field.label == "Artist for saved audio"), "Singer")
+                              if field.label == "Artist"), "Singer")
 
 
 if __name__ == "__main__":

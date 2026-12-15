@@ -285,14 +285,6 @@ STYLE = """
   }
   .selected-label { color: #c6b3c5; font-size: .9rem; }
   .selected-name { color: #f6edf4; font-weight: 800; font-size: 1.2rem; }
-  .st-key-search_action [data-testid="stCheckbox"] label {
-    align-items: center !important;
-  }
-  .st-key-search_action button[aria-label="Help for Search all stem types"] {
-    flex: 0 0 1.25rem; width: 1.25rem; height: 1.25rem; min-height: 0;
-    padding: 0; border: 0; border-radius: 50%; background: transparent;
-    display: inline-flex; align-items: center; justify-content: center;
-  }
   .st-key-search_action [data-testid="stButton"] button {
     background: #f461af; color: #1a1119; border: 0; border-radius: .75rem;
     font-weight: 800; min-height: 3.1rem;
@@ -549,27 +541,29 @@ def _waveform_heights(data: bytes, bars: int) -> tuple[np.ndarray, float]:
     return heights, duration
 
 
+def audio_media_url(data: bytes, slot: str) -> str:
+    """Register audio with Streamlit for on-demand browser playback."""
+    if not runtime.exists():
+        return ""
+    path = runtime.get_instance().media_file_mgr.add(data, "audio/wav", slot)
+    base = streamlit_config.get_option("server.baseUrlPath").strip("/")
+    return f"/{base}{path}" if base else path
+
+
 def waveform_player_html(
     data: bytes,
     *,
     key: str,
     label: str,
-    mime_type: str = "audio/wav",
     bars: int = 36,
     compact: bool = False,
     media_slot: str | None = None,
 ) -> str:
     """Build one audio control whose waveform is the playback progress and seek bar."""
-    if mime_type not in {"audio/wav", "audio/mpeg", "audio/flac"}:
-        raise ValueError("Unsupported audio type for waveform playback.")
     heights, duration = _waveform_heights(data, bars)
     bars_html = "".join(f'<span style="height:{height:.1f}px"></span>' for height in heights)
     player_id = f"wave-player-{sha256(key.encode()).hexdigest()[:16]}"
-    source = ""
-    if runtime.exists():
-        media_path = runtime.get_instance().media_file_mgr.add(data, mime_type, media_slot or player_id)
-        base = streamlit_config.get_option("server.baseUrlPath").strip("/")
-        source = escape(f"/{base}{media_path}" if base else media_path, quote=True)
+    source = escape(audio_media_url(data, media_slot or player_id), quote=True)
     safe_label = escape(label, quote=True)
     rounded_duration = round(duration)
     total = f"{rounded_duration // 60}:{rounded_duration % 60:02d}"

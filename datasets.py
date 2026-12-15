@@ -9,7 +9,6 @@ import sys
 import time
 import urllib.request
 from collections import namedtuple
-from pathlib import Path
 
 import pandas as pd
 

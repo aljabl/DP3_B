@@ -11,11 +11,10 @@ then start the app from this directory with `py stem_similarity_search.py`.
 On macOS or Linux, use `python3` in place of `py`.
 The interface keeps uploaded WAV, MP3, and ALAC files (`.m4a`, `.mp4`, or
 `.caf`) in session memory and keeps saved library clips across restarts.
-Uploads of 30 seconds or less go straight to the library. For longer uploads,
-choose **15 seconds** or
-**30 seconds**, drag the window across the waveform, and save the crop to add
-it to the library. Only the saved excerpt is kept when the app restarts.
-The player previews the selected segment before separation.
+Trim new uploads to **15 seconds** before adding them to the app. Accepted
+snippets go straight to the library and are ready to play or separate.
+The sidebar opens older, longer saved clips using their first 15 seconds.
+Search can use other 15-second windows from those same files.
 To add the clip and stems to similarity search, check **Save snippet and stems
 to disk** beside **Separate**, then click **Separate**.
 The app reads an artist from the audio file's metadata when available and shows
@@ -25,12 +24,11 @@ The app uses **htdemucs** to separate vocals, drums, bass, and other.
 The six-stem model was removed because its guitar and piano outputs were
 unreliable for stem similarity search.
 The app matches saved songs by title and artist. If it finds a single
-uncredited match, it can fill in the artist. Saving a length that the song
-already has keeps the existing audio, stems, and features. A new length is
-saved as another snippet of the same song.
+uncredited match, it can fill in the artist. Saving a 15-second snippet that
+the song already has keeps the existing audio, stems, and features.
 
-Audio is stored under `data/audio/user_added/<title>/<artist>/`, with separate
-`15s` and `30s` folders. Uncredited songs use `Unknown Artist`.
+New audio is stored under `data/audio/user_added/<title>/<artist>/15s/`.
+Uncredited songs use `Unknown Artist`.
 To correct an existing artist credit, upload the same snippet with the corrected
 artist, select disk saving, and click **Separate**. When the app finds the
 saved audio, click **Correct saved artist to …** to move all saved lengths.
@@ -54,73 +52,26 @@ After separation, select a stem and click **Find similar**. The default
 a detectable pitch sequence. Melody matches ordered intervals between notes,
 so the same phrase can match in a different key. Comparisons involving drums
 or stems with no detectable melody use rhythm and timbre.
-Both search methods look for matches of the selected stem type. The 15-second
-index uses a 5-second stride and the 30-second index uses a 15-second stride.
-Both include the final window and rank each song by its best match. The results
-view shows a query-centred similarity graph and cards for the three highest
-ranked matches. The mix and stem excerpts load on play or seek when playback
-is available. Playback is capped at 30 seconds, or less if the matching window
-or configured allowance is shorter. Stored clips of 30 seconds or less play
-by default. Set dataset or track allowances for longer sources in `dp3/config.py`.
+Features search compares 15-second windows of the selected stem type. The
+index takes windows from audio already on disk with a 5-second stride and
+includes the final complete window. Search ranks each song by its best match
+and skips sources that cannot supply a full 15 seconds. The results view shows
+a query-centered graph and cards for the three highest-ranked matches. Mix and
+stem previews play the complete matched window. A playback allowance below 15
+seconds in `dp3/config.py` hides playback for that result.
 
-The app starts or resumes the 15-second index in the background when a
-15-second clip's stems are ready. You can also run
-`python3 -m dp3.window_index --seconds 15`. Build the 30-second index
-offline with `python3 -m dp3.window_index --seconds 30 --workers 4`.
-Rerunning either command resumes the build and handles new or changed songs.
-After a beat-tracker update, rebuild both window indexes so query and candidate
-rhythm features use the same beat grid. Each build reuses the saved stems.
-Fixed previews continue to use their original feature extraction.
-Until the 30-second index is complete, 30-second search uses the existing
-embeddings and fixed previews for clips with a playback allowance.
-The local four-stem rebuild is in progress across FMA, Harmonix, PREVIEWS, and
-saved uploads. Legacy stems or descriptors may still be used until the rebuild
-refreshes the main search table and both feature window indexes.
-
-To time a small Harmonix build in a separate database, run
-`python3 -m dp3.window_index --seconds 30 --dataset harmonix --limit 3 --workers 2 --output /tmp/harmonix-benchmark.sqlite3`.
-To backfill melody in the existing embeddings, run `python3 build.py --stage table`
-and then rerun the corresponding window build to update its stored descriptors.
-
-## Search with MuQ
-
-Install the optional model dependencies with
-`python -m pip install -r requirements-muq.txt`. After separation, select a stem,
-choose **MuQ model** under **Search using**, and click **Find similar**.
-**Features** is the default and uses the full feature library.
-
-MuQ searches only PREVIEWS and USER_ADDED. The first run downloads the
-[MuQ checkpoint](https://huggingface.co/OpenMuQ/MuQ-large-msd-iter)
-(about 1.33 GB, CC BY-NC 4.0). Inference runs locally. Each stem window
-is resampled to mono 24 kHz. The app averages MuQ's final hidden states
-over time and compares normalized vectors by cosine similarity.
-
-Selecting MuQ starts or resumes indexing for the selected duration in
-the background. Click **Find similar** again to include newly indexed stems.
-Run `python -m dp3.muq_search` to prepare both durations offline. The
-databases in `data/index/muq_15.sqlite3` and `data/index/muq_30.sqlite3`
-reuse completed stems and refresh changed files. MuQ indexing is in progress
-in the local library, and MuQ has yet to be evaluated against the feature search.
-
-## Run the listening test
-
-Choose **Open listening test** in the app sidebar to open a separate view.
-Preparation uses the indexed 15-second PREVIEWS windows and caches Chroma and
-MFCC features so it can resume. The three algorithms are compared with a
-shared random reference across five sessions. Every player uses the central
-10 seconds of the selected window. Duplicate comparisons share a response.
-
-Responses and confidence ratings are saved after each trial in
-`data/listening/previews_study.sqlite3`. Return to the listening-test view
-to resume. After all five sessions, download the analysis CSV from that view.
-See [Pilot listening test](#52-pilot-listening-test) for the completed study.
+The app starts or resumes the Features window index in the background when a
+clip's stems are ready. You can also run
+`python3 -m dp3.window_index --seconds 15` to build or refresh it offline.
+After changing the feature extractors, update the window index so query and
+candidate features use the same procedure. The index reuses the saved stems.
 
 ---
 
 ## ABSTRACT
 
 This project builds a tool for finding songs with similar instrumental or vocal parts. It uses Demucs to separate uploaded audio into stems (vocals, drums, bass, and other), and the user selects one stem to find songs containing a similar stem. Indexed
-stems are searched using rhythm, timbre, and ordered pitch intervals when melody is detectable. Optional MuQ search compares learned stem embeddings on PREVIEWS and saved uploads. The application supports 15- and 30-second searches, a persistent library for saved uploads, and a query-centred graph with playable results.
+stems are searched using rhythm, timbre, and ordered pitch intervals when melody is detectable. Optional MuQ search compares learned stem embeddings on PREVIEWS and saved uploads. The application uses 15-second queries, a persistent library for saved uploads, and a query-centered graph with playable results.
 In a completed one-listener pilot on PREVIEWS, the three search systems won 22/30, 24/30, and 25/30 comparisons against random on the same non-drum anchors,
 respectively for Chroma + MFCC, timbre + rhythm, and timbre + rhythm + melody.
 Stem-specific weighting and structure-based search remain future work.
@@ -131,7 +82,7 @@ Stem-specific weighting and structure-based search remain future work.
 
 Music collections are usually browsed by metadata or whole-track similarity, which treats a song as a single mixed sound. A user, however, often remembers or wants a particular element: a drum pattern, a bass line, a vocal style. Separating a song into its components lets a user ask for songs that share a type of component, such as a similar beat or a similar bass sound, not just a similar overall sound. This project tests how well automatic source separation supports that kind of search.
 
-Users upload audio, select or save a 15- or 30-second clip, and separate it into stems. They can play the isolated stems or search for a similar part, such as a drum pattern or bass line. Search by musical section, such as an intro or chorus, remains future work.
+Users upload a 15-second clip and separate it into stems. They can play the isolated stems or search for a similar part, such as a drum pattern or bass line. Search by musical section, such as an intro or chorus, remains future work.
 
 The project originally centered on structure-based browsing and has since shifted toward component-level search. The shift reflects a personal use case (hearing a song, loving one component, and wanting other songs with a similar-sounding one) and a perceived gap in component-similarity software (to the author's knowledge).
 
@@ -155,8 +106,7 @@ Audio analysis uses librosa [19]. Section 4 lists the indexed collections.
 
 ## 3. METHOD
 
-The pipeline separates audio into stems, extracts descriptors over 15- or
-30-second windows, and indexes the descriptors for retrieval. The interface
+The pipeline separates audio into stems, extracts descriptors over 15-second windows, and indexes the descriptors for retrieval. The interface
 uses the top-scoring excerpts for the graph and audio players.
 
 ### 3.1 Separation
@@ -232,14 +182,12 @@ a future comparison.
 Window search ranks distinct songs by their best same-stem match. For 15-second
 feature search, a second pass checks the first 12 results for shared audio or
 a better alignment of rhythmic onsets near the indexed window. If alignment
-improves the score, search returns the aligned excerpt. Short shared passages
-can still be missed when the initial whole-window score falls outside this shortlist.
+improves the score, search returns the full 15-second aligned excerpt.
 
 ### 3.5 Pipeline Infrastructure
 
 `build.py` handles dataset preparation, separation, descriptor extraction,
-and assembly of the main index. `dp3.window_index` builds resumable 15- and
-30-second window indexes using the separated stems. The catalog persists
+and assembly of the main index. `dp3.window_index` builds resumable 15-second window indexes using the separated stems. The catalog persists
 user-added songs and their saved clips across restarts.
 
 ### 3.6 Evaluation
@@ -285,7 +233,7 @@ Table 2 lists every performance indicator (PI) and its current status. Basic ind
 | | PI3 | Expected | Extract rhythm and melody descriptors, index the collections, and check separation quality | Descriptors and indexes implemented. The four-stem dataset rebuild is in progress. Formal separation evaluation is pending. |
 | | PI4 | Advanced | Compare pooled facet descriptors with MERT or musicnn | Optional MuQ search implemented for PREVIEWS and saved uploads. Comparative evaluation is pending. |
 | 2. Similarity search | PI1 | Basic | Collection-wide full-mix baseline and UMAP view | Future work |
-| | PI2 | Basic | Per-stem index and nearest-stem search for 15- and 30-second queries | Implemented |
+| | PI2 | Basic | Per-stem index and nearest-stem search for 15-second queries | Implemented |
 | | PI3 | Expected | Component-level evaluation and stem-specific facet weighting | Pilot against random completed. Stem-specific weights remain to be tested. |
 | | PI4 | Advanced | Multi-rater, per-facet listening study with rater agreement | Not started |
 | 3. Interface | PI1 | Basic | Streamlit upload, crop, separation, and waveforms | Implemented |

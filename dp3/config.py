@@ -9,9 +9,10 @@ from pathlib import Path
 
 # Paths
 DATA = Path("data")
+SEARCH_CLIP_SECONDS = 15
 
-# Short stored clips play by default within this cap. Set an allowance here to
-# enable excerpts from longer sources or override playback for short clips.
+# Full search windows play by default. An override below the window length
+# disables playback. Legacy previews still use the general cap.
 RESULT_EXCERPT_MAX_SECONDS = 30
 RESULT_EXCERPT_SECONDS_BY_DATASET: dict[str, float] = {"user_added": 30}
 RESULT_EXCERPT_SECONDS_BY_TRACK: dict[tuple[str, str], float] = {}

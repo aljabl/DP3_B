@@ -93,7 +93,58 @@ class FeatureExtractor:
         }
 
     def track_beats(self, mix: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
-        return self.track_legacy_beats(mix)
+        """Track the mix pulse, checking fast grids for recurring subdivisions."""
+        sr, hop = config.ANALYSIS_SR, config.HOP
+        # A broadband mean retains accents confined to a few frequency bands.
+        onset = librosa.onset.onset_strength(y=mix, sr=sr, hop_length=hop, aggregate=np.mean)
+        tempo, frames = librosa.beat.beat_track(onset_envelope=onset, sr=sr, hop_length=hop)
+        tempo = float(np.atleast_1d(tempo)[0])
+        if tempo >= 140 and len(frames) >= 2 * max(self.min_beats, 6):
+            tempo, frames = self._check_subdivisions(onset, tempo, frames)
+        return self._beat_result(tempo, frames)
+
+    def _check_subdivisions(self, onset: np.ndarray, tempo: float,
+                            frames: np.ndarray) -> tuple[float, np.ndarray]:
+        """Keep the slower phase only when accent and periodicity evidence agree.
+
+        Compare related pulse periods in the onset envelope as in Tzanetakis's
+        CSC475 Rhythm Analysis slides (tempo estimation and beat tracking).
+        """
+        sampling_rate = config.ANALYSIS_SR / config.HOP
+        period = float(np.median(np.diff(frames)))
+        radius = max(1, round(0.10 * period))
+        nearby = frames[:, None] + np.arange(-radius, radius + 1)
+        strengths = onset[np.clip(nearby, 0, len(onset) - 1)].max(axis=1)
+        centered = onset - onset.mean()
+        ac = librosa.autocorrelate(centered, max_size=round(3 * period) + radius + 1)
+        if ac[0] <= 0:
+            return tempo, frames
+
+        def recurrence(beats: int) -> float:
+            lag = round(period * beats)
+            return float(ac[max(1, lag - radius):lag + radius + 1].max() / ac[0])
+
+        fast_recurrence = recurrence(1)
+        best_evidence = 0.0
+        best_frames = frames
+        for subdivisions in (2, 3):
+            # Avoid interpreting a recurring bar accent as a slow beat.
+            if tempo / subdivisions < 65 or len(frames) // subdivisions < max(self.min_beats, 6):
+                continue
+            groups = strengths[:len(frames) // subdivisions * subdivisions].reshape(-1, subdivisions)
+            phase_strength = groups.mean(axis=0)
+            phase = int(phase_strength.argmax())
+            other = np.delete(phase_strength, phase).max()
+            support = np.mean(groups[:, phase] > np.delete(groups, phase, axis=1).max(axis=1))
+            slow_recurrence = recurrence(subdivisions)
+            if (support >= 0.70 and phase_strength[phase] >= 1.25 * other
+                    and slow_recurrence >= max(0.20, fast_recurrence + 0.025)):
+                evidence = slow_recurrence - fast_recurrence
+                if evidence > best_evidence:
+                    best_evidence, best_frames = evidence, frames[phase::subdivisions]
+        if best_evidence == 0:
+            return tempo, frames
+        return float(60 * sampling_rate / np.median(np.diff(best_frames))), best_frames
 
     def track_legacy_beats(self, mix: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
         """Keep the original beat grid for fixed-preview features and the pilot."""
@@ -123,13 +174,19 @@ class FeatureExtractor:
             yield name, level, vectors
 
     def analyze_search_window(self, mix: np.ndarray, stems: dict[str, np.ndarray]) -> dict:
-        """Extract search facets for the audible stems in a window."""
-        tempo, _, times = self.track_beats(mix)
+        """Extract one row per stem, even when the mix has no reliable beat grid."""
+        try:
+            tempo, _, times = self.track_beats(mix)
+        except ValueError:
+            tempo, times = 0.0, np.empty(0)
         context = self.extractors[config.RHYTHM].context(mix, times, tempo)
-        return {
-            name: vectors for name, _, vectors in self._analyze_stems(mix, stems, context)
-            if vectors is not None
-        }
+        results = {}
+        for name, _, vectors in self._analyze_stems(mix, stems, context):
+            results[name] = vectors if vectors is not None else {
+                facet: np.zeros(config.FACET_DIMENSIONS[facet], dtype=np.float32)
+                for facet in config.facets_for(name)
+            }
+        return results
 
     def analyze(self, mix: np.ndarray, stems: dict[str, np.ndarray]) -> dict:
         """Analyze a whole clip using the fixed-preview beat grid."""

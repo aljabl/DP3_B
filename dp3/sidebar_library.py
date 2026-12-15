@@ -6,7 +6,8 @@ from pathlib import Path
 import sqlite3
 
 from .library import catalog_path, catalog_snippets, library_writer
-from .upload import AudioUploadError, UploadedAudio, inspect_audio, whole_clip_audio
+from .config import SEARCH_CLIP_SECONDS
+from .upload import AudioUploadError, UploadedAudio, inspect_audio, prepare_search_clip, whole_clip_audio
 
 
 def save_sidebar_clip(data_root: Path, audio_id: str, upload: UploadedAudio) -> None:
@@ -63,4 +64,15 @@ def load_sidebar_library(data_root: Path) -> dict[str, UploadedAudio]:
         else:
             uploads[f"saved_{snippet.id}"] = upload
         upload.saved_snippet_id = snippet.id
-    return uploads
+    clips = {}
+    for audio_id, upload in uploads.items():
+        if upload.clip_seconds != SEARCH_CLIP_SECONDS:
+            audio_id = f"window15_{audio_id}"
+            if audio_id in uploads:
+                continue
+        try:
+            prepare_search_clip(upload, stored=True)
+        except AudioUploadError:
+            continue
+        clips[audio_id] = upload
+    return clips

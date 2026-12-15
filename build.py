@@ -375,13 +375,13 @@ def stage_table():
 
 def refresh_library_windows() -> None:
     from dp3.search import SimilarityIndex
-    from dp3.window_index import WINDOW_STEPS, build_window_index, window_index_path
+    from dp3.window_index import build_window_index, window_index_path
 
     index = SimilarityIndex.load(config.DATA)
-    for seconds in WINDOW_STEPS:
-        if window_index_path(config.DATA, seconds).is_file():
-            complete, total = build_window_index(index, seconds=seconds, datasets={"user_added"})
-            print(f"{seconds}-second library windows indexed for {complete}/{total} snippets")
+    seconds = config.SEARCH_CLIP_SECONDS
+    if window_index_path(config.DATA, seconds).is_file():
+        complete, total = build_window_index(index, seconds=seconds, datasets={"user_added"})
+        print(f"{seconds}-second library windows indexed for {complete}/{total} snippets")
 
 
 def main():

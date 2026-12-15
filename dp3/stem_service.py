@@ -14,7 +14,7 @@ import soundfile as sf
 from . import config
 from .library import catalog_snippets, retired_snippet_ids
 from .upload import (CLIP_SECONDS, CLIP_TOLERANCE_SECONDS, UploadedAudio,
-                     saved_audio_path, source_matches_file)
+                     saved_audio_path, source_matches_file, wav_bytes)
 
 
 DATA_ROOT = Path(__file__).resolve().parents[1] / config.DATA
@@ -31,12 +31,6 @@ def stem_cache_key(upload: UploadedAudio) -> str:
     return digest.hexdigest()
 
 
-def _wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
-    output = BytesIO()
-    sf.write(output, samples, sample_rate, format="WAV", subtype="PCM_16")
-    return output.getvalue()
-
-
 def _read_disk_stems(folder: Path, expected_seconds: float) -> dict[str, bytes] | None:
     paths = {name: folder / f"{name}.flac" for name in config.STEM_NAMES}
     if not all(path.is_file() for path in paths.values()):
@@ -51,7 +45,7 @@ def _read_disk_stems(folder: Path, expected_seconds: float) -> dict[str, bytes] 
             if stem_shape is not None and (len(samples), sample_rate) != stem_shape:
                 return None
             stem_shape = (len(samples), sample_rate)
-            stems[name] = _wav_bytes(samples, sample_rate)
+            stems[name] = wav_bytes(samples, sample_rate)
         return stems
     except (sf.LibsndfileError, OSError, ValueError):
         return None
@@ -188,7 +182,7 @@ def load_or_separate(
     if set(separated) != set(names):
         raise RuntimeError(f"Demucs did not return the expected {len(names)} stems.")
     stems = {
-        name: _wav_bytes(np.asarray(separated[name]).T, separator.sample_rate)
+        name: wav_bytes(np.asarray(separated[name]).T, separator.sample_rate)
         for name in names
     }
     _save_upload_stems(data_root / "stems" / "uploads" / key, separated, separator.sample_rate)
