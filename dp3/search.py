@@ -488,6 +488,15 @@ class SimilarityIndex:
             source_name = mix_path.name if mix_path else track_id
         return song_identity(source_name, tagged_title, tagged_artist)
 
+    def _song_group(self, dataset: str, track_id: str, title: str, artist: str | None) -> tuple:
+        """Combine a preview and a full recording when their song credits agree."""
+        if dataset in {"other", "previews"} and artist:
+            title_key = _song_key_text(_VIDEO_SUFFIX.sub("", title))
+            artist_key = _song_key_text(artist)
+            if title_key and artist_key:
+                return "recording", title_key, artist_key
+        return dataset, self.user_song_ids.get(track_id, track_id) if dataset == "user_added" else track_id
+
     def search(
         self,
         stem: str,
@@ -567,12 +576,25 @@ class SimilarityIndex:
         initial_limit = max(limit, ALIGNMENT_SHORTLIST) if refine and limit > 0 else limit
         results = self.ranked_results(candidates, scores, upload, initial_limit, distinct_songs)
         if refine and results:
-            _refine_window_results(results, upload.clip_bytes, query_stem_bytes, query,
-                                   scaling, compare_melody)
+            if distinct_songs:
+                # Refine alternate recordings before selecting the winning version of each song.
+                contenders = self.ranked_results(candidates, scores, upload, ALIGNMENT_SHORTLIST,
+                                                 False, distinct_sources=True)
+                _refine_window_results(contenders, upload.clip_bytes, query_stem_bytes, query,
+                                       scaling, compare_melody)
+                grouped = {}
+                for result in sorted(results + contenders, key=lambda result: result.similarity, reverse=True):
+                    key = self._song_group(result.dataset, result.track_id, result.title, result.artist)
+                    grouped.setdefault(key, result)
+                results = list(grouped.values())
+            else:
+                _refine_window_results(results, upload.clip_bytes, query_stem_bytes, query,
+                                       scaling, compare_melody)
         return results[:limit] if limit >= 0 else results
 
     def ranked_results(self, candidates: pd.DataFrame, scores: np.ndarray,
-                       upload: UploadedAudio | None, limit: int, distinct_songs: bool) -> list[SearchResult]:
+                       upload: UploadedAudio | None, limit: int, distinct_songs: bool,
+                       *, distinct_sources: bool = False) -> list[SearchResult]:
         """Resolve scored rows to playable matches, excluding the query."""
         results = []
         seen_songs = set()
@@ -585,16 +607,10 @@ class SimilarityIndex:
             source_key = (dataset, track_id)
             if source_key not in identities:
                 title, artist = self.song_metadata(dataset, track_id)
-                song_key = (dataset, self.user_song_ids.get(track_id, track_id)
-                            if dataset == "user_added" else track_id)
-                if dataset in {"other", "previews"} and artist:
-                    title_key = _song_key_text(_VIDEO_SUFFIX.sub("", title))
-                    artist_key = _song_key_text(artist)
-                    if title_key and artist_key:
-                        song_key = ("recording", title_key, artist_key)
-                identities[source_key] = song_key, title, artist
+                key = self._song_group(dataset, track_id, title, artist) if distinct_songs else source_key
+                identities[source_key] = key, title, artist
             song_key, title, artist = identities[source_key]
-            if distinct_songs and song_key in seen_songs:
+            if (distinct_songs or distinct_sources) and song_key in seen_songs:
                 continue
             matched_stem = str(row["stem"])
             mix_path = self._mix_path(dataset, track_id)
