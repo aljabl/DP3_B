@@ -31,7 +31,7 @@ def features_dir(dataset: str) -> Path:
 
 
 # Separation
-SEPARATION_MODEL = "htdemucs_6s"    # default for offline builds and uploads
+SEPARATION_MODEL = "htdemucs"    # default for offline builds and uploads
 SEPARATION_MODELS = {
     "htdemucs_6s": ("vocals", "drums", "bass", "guitar", "piano", "other"),
     "htdemucs": ("vocals", "drums", "bass", "other"),
