@@ -37,6 +37,9 @@ class UploadedAudio:
     artist: str | None = None
     title: str | None = None
     clip_seconds: int = CLIP_SECONDS
+    original_clip_start: float | None = None
+    saved_snippet_id: str | None = None
+    saved_model_name: str | None = None
 
     @property
     def duration_seconds(self) -> float:
@@ -288,11 +291,12 @@ def crop_audio(upload: UploadedAudio, start_seconds: float,
         raise AudioUploadError("The crop could not be decoded as audio.") from exc
 
 
-def whole_clip_audio(upload: UploadedAudio, duration_seconds: int = CLIP_SECONDS) -> bytes:
-    """Convert an already selected-length upload to playable WAV bytes."""
-    if duration_seconds not in (15, CLIP_SECONDS):
+def whole_clip_audio(upload: UploadedAudio, duration_seconds: int | None = CLIP_SECONDS) -> bytes:
+    """Convert a whole upload to WAV, optionally checking its expected length."""
+    if duration_seconds not in (None, 15, CLIP_SECONDS):
         raise AudioUploadError("Choose a 15- or 30-second clip.")
-    if abs(upload.duration_seconds - duration_seconds) > CLIP_TOLERANCE_SECONDS:
+    if (duration_seconds is not None
+            and abs(upload.duration_seconds - duration_seconds) > CLIP_TOLERANCE_SECONDS):
         raise AudioUploadError(f"This file needs a {duration_seconds}-second crop.")
     if Path(upload.name).suffix.lower() in ALAC_SUFFIXES:
         return _decode_alac(upload)
@@ -318,6 +322,15 @@ def bytes_match_file(path: Path, data: bytes) -> bool:
         return digest.digest() == sha256(data).digest()
     except OSError:
         return False
+
+
+def saved_audio_path(data_root: Path, track_id: str, filename: str) -> Path:
+    """Resolve a saved clip in its track directory or the legacy audio directory."""
+    relative = Path(filename)
+    if (not relative.name or relative.name == ".."
+            or relative.parts[:-1] not in ((), (track_id,))):
+        raise ValueError("Invalid filename for a saved clip.")
+    return data_root / "audio" / "user_added" / relative
 
 
 def source_matches_file(path: Path, upload: UploadedAudio) -> bool:

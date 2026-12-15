@@ -11,9 +11,10 @@ import pandas as pd
 import soundfile as sf
 
 from .features import FeatureExtractor, to_analysis
+from .library import catalog_snippets, retired_snippet_ids
 from .stem_service import DATA_ROOT
 from .upload import (CLIP_SECONDS, CLIP_TOLERANCE_SECONDS, UploadedAudio,
-                     bytes_match_file, song_identity, song_tags_from_media,
+                     bytes_match_file, saved_audio_path, song_identity, song_tags_from_media,
                      source_matches_file)
 from .facets import FacetPolicy
 from . import config
@@ -136,13 +137,15 @@ class SimilarityIndex:
                  policy: FacetPolicy | None = None,
                  user_source_paths: dict[str, Path] | None = None,
                  user_artists: dict[str, str | None] | None = None,
-                 user_titles: dict[str, str] | None = None):
+                 user_titles: dict[str, str] | None = None,
+                 user_song_ids: dict[str, str] | None = None):
         self.rows = rows
         self.vectors = vectors
         self.data_root = data_root
         self.policy = policy or FacetPolicy()
         self.user_artists = user_artists or {}
         self.user_titles = user_titles or {}
+        self.user_song_ids = user_song_ids or {}
         self.source_paths = {}
         for dataset in ("previews", "harmonix"):
             for path in (data_root / "audio" / dataset).glob("*.wav"):
@@ -166,23 +169,32 @@ class SimilarityIndex:
         user_paths = {}
         user_artists = {}
         user_titles = {}
+        user_song_ids = {}
+        catalog = catalog_snippets(data_root)
+        retired = retired_snippet_ids(data_root)
         additions = []
         extra_vectors = {facet: [] for facet in vectors}
         offset = len(vectors[config.TIMBRE])
         user_features_dir = data_root / "features" / "user_added"
         indexed_ids = set(rows.loc[rows["dataset"] == "user_added", "track_id"].astype(str))
         for folder in sorted(user_features_dir.iterdir()) if user_features_dir.is_dir() else ():
-            if not folder.is_dir() or folder.name in indexed_ids:
+            if (not folder.is_dir() or folder.name.startswith(".")
+                    or folder.name in indexed_ids or folder.name in retired):
                 continue
             try:
                 meta = json.loads((folder / "meta.json").read_text())
-                filename = meta["song_filename"]
-                if Path(filename).name != filename:
-                    continue
-                song_path = data_root / "audio" / "user_added" / filename
+                song, snippet = catalog.get(folder.name, (None, None))
+                if snippet is None:
+                    song_path = saved_audio_path(data_root, folder.name, meta["song_filename"])
+                    clip_seconds = meta.get("clip_seconds", CLIP_SECONDS)
+                    feature_path = folder / "vectors.npz"
+                else:
+                    song_path = snippet.audio_file
+                    clip_seconds = snippet.length
+                    feature_path = snippet.features
                 if not song_path.is_file():
                     continue
-                with np.load(folder / "vectors.npz", allow_pickle=False) as saved:
+                with np.load(feature_path, allow_pickle=False) as saved:
                     extra = _saved_vectors(saved, policy)
                 count = len(next(iter(extra.values())))
                 if any(array.ndim != 2 or len(array) != count or
@@ -199,6 +211,7 @@ class SimilarityIndex:
                         "stem": item["stem"], "status": item["status"],
                         "rms_db": item["rms_db"],
                         "row": offset + local_row if local_row >= 0 else -1,
+                        "clip_seconds": clip_seconds,
                         "meter_beats": meta.get("meter_beats"),
                         "meter_confidence": meta.get("meter_confidence", 0.0),
                     })
@@ -212,18 +225,23 @@ class SimilarityIndex:
                 extra_vectors[facet].append(extra[facet])
             offset += count
             user_paths[folder.name] = song_path
-            tagged_title, tagged_artist = ((None, None) if "title" in meta and "artist" in meta
-                                           else song_tags_from_media(song_path))
-            user_titles[folder.name], user_artists[folder.name] = song_identity(
-                song_path.name, meta.get("title") or tagged_title,
-                meta.get("artist", tagged_artist),
-            )
+            if song is not None:
+                user_titles[folder.name] = song.title
+                user_artists[folder.name] = song.artist
+                user_song_ids[folder.name] = song.id
+            else:
+                tagged_title, tagged_artist = ((None, None) if "title" in meta and "artist" in meta
+                                               else song_tags_from_media(song_path))
+                user_titles[folder.name], user_artists[folder.name] = song_identity(
+                    song_path.name, meta.get("title") or tagged_title,
+                    meta.get("artist", tagged_artist),
+                )
         if additions:
             rows = pd.concat((rows, pd.DataFrame(additions)), ignore_index=True)
         for facet, arrays in extra_vectors.items():
             if arrays:
                 vectors[facet] = np.concatenate((vectors[facet], *arrays))
-        return cls(rows, vectors, data_root, policy, user_paths, user_artists, user_titles)
+        return cls(rows, vectors, data_root, policy, user_paths, user_artists, user_titles, user_song_ids)
 
     def _mix_path(self, dataset: str, track_id: str) -> Path | None:
         if dataset == "fma":
@@ -258,6 +276,9 @@ class SimilarityIndex:
             raise SearchError(f"No search facets are available for {stem} yet.")
 
         candidates = self.rows[self.rows["status"] == "ok"]
+        # Short uploads contribute through the separate window index.
+        if "clip_seconds" in candidates:
+            candidates = candidates[candidates["clip_seconds"] != 15]
         if not all_stems:
             candidates = candidates[candidates["stem"] == stem]
         if candidates.empty:
@@ -338,7 +359,8 @@ class SimilarityIndex:
                 break
             row = candidates.iloc[int(position)]
             dataset, track_id = str(row["dataset"]), str(row["track_id"])
-            song_key = (dataset, track_id)
+            song_key = (dataset, self.user_song_ids.get(track_id, track_id)
+                        if dataset == "user_added" else track_id)
             if distinct_songs and song_key in seen_songs:
                 continue
             matched_stem = str(row["stem"])
@@ -350,7 +372,7 @@ class SimilarityIndex:
                 upload is not None
                 and ((
                     upload.clip_start_seconds == 0
-                    and abs(upload.duration_seconds - CLIP_SECONDS) <= CLIP_TOLERANCE_SECONDS
+                    and upload.duration_seconds <= upload.clip_seconds + CLIP_TOLERANCE_SECONDS
                     and source_matches_file(mix_path, upload)
                 ) or (
                     dataset == "user_added"

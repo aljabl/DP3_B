@@ -12,7 +12,9 @@ import numpy as np
 import soundfile as sf
 
 from . import config
-from .upload import CLIP_SECONDS, CLIP_TOLERANCE_SECONDS, UploadedAudio, source_matches_file
+from .library import catalog_snippets, retired_snippet_ids
+from .upload import (CLIP_SECONDS, CLIP_TOLERANCE_SECONDS, UploadedAudio,
+                     saved_audio_path, source_matches_file)
 
 
 STEM_NAMES = config.SEPARATION_MODELS[config.SEPARATION_MODEL]
@@ -70,8 +72,8 @@ def _existing_dataset_stems(upload: UploadedAudio, data_root: Path,
                             model_name: str) -> dict[str, bytes] | None:
     # Dataset stems describe the whole source file. Reuse them only when the
     # selected clip is the entire, byte-identical dataset source.
-    if (upload.clip_seconds != CLIP_SECONDS or upload.clip_start_seconds != 0
-            or abs(upload.duration_seconds - CLIP_SECONDS) > CLIP_TOLERANCE_SECONDS):
+    if (upload.clip_start_seconds != 0
+            or upload.duration_seconds > upload.clip_seconds + CLIP_TOLERANCE_SECONDS):
         return None
 
     filename = Path(upload.name).name
@@ -87,25 +89,34 @@ def _existing_dataset_stems(upload: UploadedAudio, data_root: Path,
         for folder in (data_root / "stems" / "fma").glob(f"{stem}_*"):
             candidates.append((source, folder))
 
-    # Offline dataset stems were built with the configured six-source model.
-    if model_name == config.SEPARATION_MODEL:
+    # Offline dataset stems cover the configured library-length clip.
+    if upload.clip_seconds == CLIP_SECONDS and model_name == config.SEPARATION_MODEL:
         for source, folder in candidates:
             if source_matches_file(source, upload):
                 cached = _read_disk_stems(folder, upload.duration_seconds, model_name)
                 if cached is not None:
                     return cached
     user_features = data_root / "features" / "user_added"
+    catalog = catalog_snippets(data_root)
+    retired = retired_snippet_ids(data_root)
     for metadata in user_features.glob("*/meta.json"):
+        if metadata.parent.name in retired:
+            continue
         try:
             saved = json.loads(metadata.read_text())
-            filename = saved["song_filename"]
-            if Path(filename).name != filename:
-                continue
+            _, snippet = catalog.get(metadata.parent.name, (None, None))
+            if snippet is None:
+                source = saved_audio_path(data_root, metadata.parent.name, saved["song_filename"])
+                clip_seconds = saved.get("clip_seconds", CLIP_SECONDS)
+            else:
+                source = snippet.audio_file
+                clip_seconds = snippet.length
             if saved.get("model_name", config.SEPARATION_MODEL) != model_name:
+                continue
+            if clip_seconds != upload.clip_seconds:
                 continue
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        source = data_root / "audio" / "user_added" / filename
         if source_matches_file(source, upload):
             folder = data_root / "stems" / "user_added" / metadata.parent.name
             cached = _read_disk_stems(folder, upload.duration_seconds, model_name)
@@ -125,14 +136,29 @@ def _cached_model_stems(
     if key in ram_cache:
         return ram_cache[key], "memory"
 
-    stems = _read_disk_stems(data_root / "stems" / "uploads" / key,
-                             upload.clip_seconds, model_name)
+    stems = None
+    if (upload.saved_snippet_id and upload.saved_model_name == model_name
+            and upload.clip_start_seconds == 0
+            and upload.duration_seconds <= upload.clip_seconds + CLIP_TOLERANCE_SECONDS):
+        saved = data_root / "stems" / "user_added" / upload.saved_snippet_id
+        stems = _read_disk_stems(saved, upload.duration_seconds, model_name)
+    if stems is None:
+        folder = data_root / "stems" / "uploads" / key
+        if folder.is_dir():
+            stems = _read_disk_stems(folder, sf.info(BytesIO(upload.clip_bytes)).duration, model_name)
     if stems is None:
         stems = _existing_dataset_stems(upload, data_root, model_name)
     if stems is not None:
         ram_cache[key] = stems
         return stems, "disk"
     return None, None
+
+
+def load_cached_stems(upload: UploadedAudio, ram_cache: dict[str, dict[str, bytes]], *,
+                      data_root: Path = DATA_ROOT,
+                      model_name: str = config.SEPARATION_MODEL) -> dict[str, bytes] | None:
+    """Restore stems if available, without running a separation."""
+    return _cached_model_stems(upload, ram_cache, data_root, model_name)[0]
 
 
 def _save_four_stem_cache(folder: Path, separated: dict, sample_rate: int) -> None:

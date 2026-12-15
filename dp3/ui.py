@@ -182,7 +182,7 @@ STYLE = """
   .st-key-crop_actions [data-testid="stButton"] button:hover {
     background: #543049; border-color: #f461af; color: #f6edf4;
   }
-  .st-key-crop_actions [data-testid="stCheckbox"] label {
+  .st-key-separation_actions [data-testid="stCheckbox"] label {
     color: #f6edf4; font-size: .85rem; line-height: 1.2;
   }
   .wave-player {
@@ -278,11 +278,6 @@ STYLE = """
   .upload-hint {
     color: #c6b3c5; font-size: .92rem; line-height: 1.25;
     text-align: center; margin: .35rem 0 .1rem;
-  }
-  .st-key-play_all_action { margin-top: 1.2rem; }
-  .st-key-play_all_action button {
-    background: #251827; border: 1px solid #654665; color: #f6edf4;
-    min-height: 3.15rem; font-size: 1rem; font-weight: 700;
   }
   .st-key-search_action {
     border: 1.5px solid #f461af; border-radius: .85rem;

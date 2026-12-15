@@ -10,13 +10,14 @@ Install the interface dependency with `py -m pip install -r requirements-app.txt
 then start the app from this directory with `py stem_similarity_search.py`.
 On macOS or Linux, use `python3` in place of `py`.
 The interface keeps uploaded WAV, MP3, and ALAC files (`.m4a`, `.mp4`, or
-`.caf`) and their selected clips in session memory. Choose **15 seconds** or
-**30 seconds** during cropping, then drag that window across the full waveform
-and save the crop. Files within 0.1 seconds of the chosen length are accepted
-as complete. The player previews the selected segment before separation.
-15-second clips can be searched; 30-second clips can also be added to the library.
-Edit **Title for saved audio** to rename the song in the library. To keep it on
-disk, choose **Save song to disk**.
+`.caf`) in session memory and keeps saved library clips across restarts.
+Uploads of 30 seconds or less go straight to the library. For longer uploads,
+choose **15 seconds** or
+**30 seconds**, drag the window across the waveform, and save the crop to add
+it to the library. Only the saved excerpt is kept when the app restarts.
+The player previews the selected segment before separation.
+To add the clip and stems to similarity search, check **Save snippet and stems
+to disk** beside **Separate**, then click **Separate**.
 The app reads an artist from the audio file's metadata when available and shows
 **Unknown Artist** otherwise. Use **Artist for saved audio** to set or correct
 the artist before saving; it is stored with the song's feature record and shown
@@ -30,15 +31,27 @@ When matching four-stem results already exist for the exact clip, a six-stem
 result uses their vocals, drums, bass, and other stems. Otherwise the six-stem
 model supplies all six stems. Running the four-stem model also caches its output
 for later sessions.
-The app writes it to `data/audio/user_added/`; longer uploads are saved as only the
-selected 30-second WAV crop. ALAC clips are also saved as WAV for playback and
-search results. Saving stores the selected model's stems under
+The app matches saved songs by title and artist. If it finds a single
+uncredited match, it can fill in the artist. Saving a length that the song
+already has keeps the existing audio, stems, and features. A new length is
+saved as another snippet of the same song.
+
+Audio is stored under `data/audio/user_added/<title>/<artist>/`, with separate
+`15s` and `30s` folders. Uncredited songs use `Unknown Artist`.
+To correct an existing artist credit, upload the same snippet with the corrected
+artist, select disk saving, and click **Separate**. When the app finds the
+saved audio, click **Correct saved artist to …** to move all saved lengths.
+Crops and ALAC clips are saved as WAV for playback and search results.
+Saving stores the selected model's stems under
 `data/stems/user_added/` and their descriptors under `data/features/user_added/`.
 The search index reads those descriptors so the clip can appear in later searches.
 If separation or feature extraction fails, the save is cancelled. Existing
 filenames are never overwritten.
+The app imports older saved clips on the next disk save. To migrate them
+directly, run `python3 -m dp3.migrate_library` from this directory.
 For audio separation, the app checks its session memory and matching stems in
-`data/stems/` before running Demucs. Four-stem results are also cached under
+`data/stems/` before running Demucs. Selecting a restored library clip loads
+its saved or cached stems automatically. Four-stem results are also cached under
 `data/stems/uploads/` so a later session can reuse the shared stems. Six-stem
 results remain in session memory until the song is saved to disk.
 After separation, select a stem and search the saved embeddings. The app

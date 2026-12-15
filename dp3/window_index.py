@@ -241,6 +241,8 @@ def load_window_index(index: SimilarityIndex, stem: str) -> SimilarityIndex:
             "FROM windows WHERE stem=? ORDER BY dataset, track_id, start_ms",
             (stem,),
         ).fetchall()
+    saved = [row for row in saved
+             if row[0] != "user_added" or (row[0], row[1]) in index.source_paths]
     if not saved:
         raise SearchError(f"No 15-second {stem} windows could be indexed.")
     rows = pd.DataFrame([
@@ -260,7 +262,7 @@ def load_window_index(index: SimilarityIndex, stem: str) -> SimilarityIndex:
     user_paths = {track_id: source for (dataset, track_id), source in index.source_paths.items()
                   if dataset == "user_added"}
     return SimilarityIndex(rows, vectors, index.data_root, index.policy,
-                           user_paths, index.user_artists, index.user_titles)
+                           user_paths, index.user_artists, index.user_titles, index.user_song_ids)
 
 
 def main() -> None:
