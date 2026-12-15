@@ -86,6 +86,19 @@ databases in `data/index/muq_15.sqlite3` and `data/index/muq_30.sqlite3`
 reuse completed stems and refresh changed files. MuQ indexing is in progress
 in the local library, and MuQ has yet to be evaluated against the feature search.
 
+## Run the listening test
+
+Choose **Open listening test** in the app sidebar to open a separate view.
+Preparation uses the indexed 15-second PREVIEWS windows and caches Chroma and
+MFCC features so it can resume. The three algorithms are compared with a
+shared random reference across five sessions. Every player uses the central
+10 seconds of the selected window. Duplicate comparisons share a response.
+
+Responses and confidence ratings are saved after each trial in
+`data/listening/previews_study.sqlite3`. Return to the listening-test view
+to resume. After all five sessions, download the analysis CSV from that view.
+See [Pilot listening test](#52-pilot-listening-test) for the completed study.
+
 ---
 
 ## ABSTRACT

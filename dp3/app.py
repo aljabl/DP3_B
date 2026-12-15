@@ -613,7 +613,15 @@ def show_workspace(audio_id: str) -> None:
 
 
 def main() -> None:
+    if st.query_params.get("view") == "listening-test":
+        from dp3.listening_ui import show_listening_test
+
+        st.set_page_config(page_title="Listening test", layout="centered")
+        show_listening_test()
+        return
+
     st.set_page_config(page_title="Stem Similarity Search", layout="wide")
+    st.sidebar.link_button("Open listening test", "?view=listening-test")
     apply_style()
 
     if not st.session_state.get("audio_uploads_15s_ready"):
