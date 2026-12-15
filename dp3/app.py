@@ -1,24 +1,29 @@
 """Streamlit interface for uploading, separating, and searching music stems."""
 
 from contextlib import closing
+from dataclasses import dataclass
 from functools import lru_cache, partial
 from hashlib import sha256
 from html import escape
+import logging
 from pathlib import Path
 import sqlite3
 
+import numpy as np
 import streamlit as st
 
-from dp3 import config, muq_search
+from dp3 import config, muq_search, stem_umap
 from dp3.crop_window import format_crop_time
-from dp3.graph import render_query_graph
+from dp3.graph import CatalogMap, render_query_graph, render_umap_neighborhood
 from dp3.library import SnippetAlreadySaved, catalog_path, correct_song_artist
 from dp3.save_audio import save_and_index_upload
-from dp3.search import (SimilarityIndex, SearchResult, excerpt_file_bytes,
+from dp3.search import (SimilarityIndex, SearchResult, catalog_excerpt_seconds, catalog_window_start,
+                        excerpt_file_bytes,
                         query_window_descriptors)
 from dp3.sidebar_library import load_sidebar_library, save_sidebar_clip
 from dp3.stem_service import DATA_ROOT, load_cached_stems, load_or_separate, stem_cache_key
 from dp3.ui import EMPTY_MAP, apply_style, install_stem_pane_resizer, waveform_player_html
+from dp3.umap_player import show_umap_player
 from dp3.window_index import (build_window_index, index_failure_count, index_progress,
                               load_window_index, window_index_path)
 from dp3.window_jobs import WindowBuild
@@ -29,6 +34,16 @@ from dp3.upload import (
     normalize_title_artist,
     prepare_search_clip,
 )
+
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SearchView:
+    matches: list[SearchResult]
+    neighborhood: CatalogMap | None = None
+    map_note: str | None = None
 
 
 @st.cache_resource
@@ -438,8 +453,24 @@ def show_separation(upload: UploadedAudio, audio_id: str, clip_key: str) -> dict
     return stems
 
 
+def _features_search_view(stem: str, index: SimilarityIndex, query: dict[str, np.ndarray],
+                          results: list[SearchResult]) -> SearchView:
+    if stem not in stem_umap.STEMS or not results:
+        return SearchView(results)
+    try:
+        featured = results[:3]
+        neighborhood = stem_umap.project_neighborhood(stem, index, query, featured)
+        return SearchView(results, render_umap_neighborhood(stem, neighborhood, featured,
+                                                           index.song_metadata))
+    except FileNotFoundError:
+        return SearchView(results, map_note="Build the offline UMAP to show this stem’s neighborhood.")
+    except Exception:
+        logger.exception("Could not render the %s UMAP neighborhood", stem)
+        return SearchView(results, map_note="UMAP could not load or place this excerpt.")
+
+
 def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
-    str | None, list[SearchResult] | None, tuple[float, float] | None,
+    str | None, SearchView | None, tuple[float, float] | None,
 ]:
     with st.container(key="song_panel", gap="xxsmall"):
         if not show_song_audio(upload, audio_id):
@@ -456,7 +487,7 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
         if selected_stem is None:
             _prepare_short_search(audio_id)
             return None, None, None
-        searches: dict[tuple, list[SearchResult]] = st.session_state.setdefault(
+        searches: dict[tuple, SearchView] = st.session_state.setdefault(
             "search_results", {}
         )
         with st.container(key="search_action", gap="small"):
@@ -495,7 +526,7 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
                             found = muq_search.search(
                                 base_index, stems[selected_stem], selected_stem, search_seconds, upload,
                             )
-                            searches[search_key] = found
+                            searches[search_key] = SearchView(found)
                         else:
                             query = query_window_descriptors(
                                 upload.clip_bytes, stems[selected_stem], selected_stem,
@@ -507,7 +538,9 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
                                 distinct_songs=True,
                                 query_stem_bytes=stems[selected_stem],
                             )
-                            searches[search_key] = found
+                            searches[search_key] = _features_search_view(
+                                selected_stem, index, query, found,
+                            )
                     except Exception as exc:
                         st.error(f"Could not search this stem: {exc}")
         focus = (upload.clip_start_seconds or 0.0, float(search_seconds))
@@ -517,6 +550,22 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
 @lru_cache(maxsize=36)
 def _cached_result_excerpt(path: Path, version: int, start: float, seconds: float) -> bytes:
     return excerpt_file_bytes(path, start, seconds)
+
+
+def _catalog_stem_excerpt(stem: str, dataset: str, track: str, start_ms: int) -> bytes | None:
+    """Decode the selected window using the same playback limits as the result cards."""
+    index = get_similarity_index()
+    mix = index._mix_path(dataset, track)
+    path = index.data_root / "stems" / dataset / track / f"{stem}.flac"
+    if mix is None or not mix.is_file() or not path.is_file():
+        return None
+    duration = catalog_excerpt_seconds(dataset, track, mix, path, config.SEARCH_CLIP_SECONDS)
+    if duration <= 0:
+        return None
+    start = catalog_window_start(mix, path, start_ms / 1000)
+    if start is None:
+        return None
+    return _cached_result_excerpt(path, _file_version(path), start, duration)
 
 
 def show_result_card(number: int, result: SearchResult) -> None:
@@ -565,7 +614,7 @@ def show_result_card(number: int, result: SearchResult) -> None:
 def show_results_panel(
     upload: UploadedAudio | None,
     selected_stem: str | None = None,
-    results: list[SearchResult] | None = None,
+    view: SearchView | None = None,
     *,
     query_window: tuple[float, float] | None = None,
 ) -> None:
@@ -578,20 +627,28 @@ def show_results_panel(
         st.html('<div class="eyebrow">RESULTS</div>' f'<h2 class="panel-title">{heading}</h2>')
         if selected_stem and upload is not None:
             st.html(f'<h3 class="artist-heading">{escape(upload.display_artist)}</h3>')
-        if results is not None and query_window is not None:
+        if view is not None and query_window is not None:
             start, duration = query_window
             st.caption(f"Searching {format_crop_time(start)}–{format_crop_time(start + duration)} "
                        "of the selected stem")
-        if results is None:
+        if view is None:
             st.html(EMPTY_MAP)
             return
+        results = view.matches
         if not results:
             st.warning("No playable matches were found in the saved index.")
             return
         graph_column, matches_column = st.columns([4.4, 1.7], gap="small")
         with graph_column:
-            st.html(render_query_graph(upload.display_title, upload.display_artist,
-                                       selected_stem, results))
+            if view.map_note:
+                st.caption(view.map_note)
+            if view.neighborhood:
+                show_umap_player(view.neighborhood,
+                                 lambda dataset, track, start: _catalog_stem_excerpt(
+                                     selected_stem, dataset, track, start))
+            else:
+                st.html(render_query_graph(upload.display_title, upload.display_artist,
+                                           selected_stem, results))
         with matches_column:
             with st.container(key="top_matches_panel"):
                 st.html('<h3 class="top-matches-heading">Top 3 matches</h3>')

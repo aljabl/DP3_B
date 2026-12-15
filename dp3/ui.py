@@ -138,6 +138,54 @@ STYLE = """
     color: #c6b3c5; font-size: .78rem; text-align: center;
     margin-top: .5rem; padding: 0 .6rem;
   }
+  .umap-graph { min-height: 0; }
+  .umap-canvas {
+    position: relative; width: 100%; max-width: 680px; aspect-ratio: 1;
+    container-type: inline-size; margin: auto; overflow: hidden;
+    background:
+      repeating-linear-gradient(90deg, #664c6799 0 4px, transparent 4px 10px) center / 100% 1px no-repeat,
+      repeating-linear-gradient(0deg, #664c6799 0 4px, transparent 4px 10px) center / 1px 100% no-repeat;
+  }
+  .umap-canvas > span, .umap-canvas > .umap-dot {
+    position: absolute; transform: translate(-50%, -50%);
+  }
+  .umap-dot, .umap-match, .umap-rank { border-radius: 50%; }
+  .umap-dot {
+    display: grid; place-items: center; width: clamp(8px, 1.8cqw, 12px); aspect-ratio: 1;
+    border: 0; padding: 0; background: transparent; cursor: pointer;
+  }
+  .umap-dot::after {
+    content: ""; width: clamp(2px, .86cqw, 5px); aspect-ratio: 1;
+    border-radius: 50%; background: #a7a1ae94;
+  }
+  .umap-dot:hover::after, .umap-dot:focus-visible::after, .umap-dot[aria-pressed="true"]::after {
+    background: #fff0f8; outline: 1px solid #f461af; outline-offset: 2px;
+  }
+  .umap-details {
+    min-height: 2.4rem; margin: .25rem auto 0; padding: .45rem .65rem;
+    width: 100%; max-width: 680px; box-sizing: border-box; overflow-wrap: anywhere;
+    color: #f6edf4; background: #251827; border-radius: .5rem; font-size: .82rem;
+  }
+  .umap-playback { width: 100%; max-width: 680px; margin: .45rem auto 0; }
+  .umap-playback audio { display: block; width: 100%; height: 36px; }
+  .umap-playback [hidden] { display: none; }
+  .umap-match { width: clamp(4px, 1.43cqw, 8px); aspect-ratio: 1; background: #ffd2e7; }
+  .umap-connector { height: 1px; background: #ffd2e7b3; transform-origin: left center; }
+  .umap-rank {
+    display: grid; place-items: center; box-sizing: border-box;
+    width: clamp(13px, 5cqw, 30px); aspect-ratio: 1;
+    border: 1px solid #ffd2e7; background: #382439; color: #fff0f8;
+    font-size: clamp(9px, 3.4cqw, 19px); font-weight: 750; line-height: 1;
+  }
+  .umap-query {
+    left: 50%; top: 50%; width: clamp(7px, 2.5cqw, 16px); aspect-ratio: 1;
+    background: #f461af; border: 1px solid #ffbadc;
+  }
+  .umap-canvas > .umap-query { transform: translate(-50%, -50%) rotate(45deg); }
+  .umap-upload {
+    left: 50%; top: 55.2%; color: #fff0f8; font-weight: 750;
+    font-size: clamp(9px, 3.2cqw, 18px); text-shadow: 0 1px 3px #1c1420;
+  }
   .st-key-top_matches_panel {
     background: #1c1420; border: 1px solid #4d334d;
     border-radius: 1.2rem; padding: .8rem; box-sizing: border-box;
@@ -632,7 +680,7 @@ def waveform_player_html(
     }} else audio.pause();
   }});
   audio.addEventListener("play", () => {{
-    document.querySelectorAll(".wave-player audio").forEach(other => {{
+    document.querySelectorAll(".wave-player audio, .umap-playback audio").forEach(other => {{
       if (other !== audio) other.pause();
     }});
     setPlaying(true);

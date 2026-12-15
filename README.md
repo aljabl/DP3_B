@@ -56,7 +56,7 @@ Both search methods compare 15-second windows of the selected stem type. The
 index takes windows from audio already on disk with a 5-second stride and
 includes the final complete window. Search ranks each song by its best match
 and skips sources that cannot supply a full 15 seconds. The results view shows
-a query-centered graph and cards for the three highest-ranked matches. Mix and
+a query-centered map and cards for the three highest-ranked matches. Mix and
 stem previews play the complete matched window. A playback allowance below 15
 seconds in `dp3/config.py` hides playback for that result.
 
@@ -65,6 +65,21 @@ clip's stems are ready. You can also run
 `python3 -m dp3.window_index --seconds 15` to build or refresh it offline.
 After changing the feature extractors, update the window index so query and
 candidate features use the same procedure. The index reuses the saved stems.
+
+### Build the 15-second Features maps
+
+After the 15-second window index is complete, run `python3 -m dp3.stem_umap`
+to fit the vocals, drums, bass, and other maps offline. Use `--stem drums` to
+rebuild just the drum map. The builder saves the local models under `data/index/`.
+Run it again after updating the window index to refresh the catalog dots.
+
+Run a 15-second **Features** search to see the upload centered in its stem's
+neighborhood, with the top three matches numbered by search rank. The map
+uses rhythm and timbre. Search still uses its full scoring and alignment
+pipeline. The app projects newly indexed matches and alignment-shifted excerpts
+onto the saved map as needed. Click a gray dot to hear its stem excerpt when
+playback is available. The score-based graph is used for MuQ and for searches
+without a saved map.
 
 ## Search with MuQ
 
@@ -104,7 +119,7 @@ See [Pilot listening test](#52-pilot-listening-test) for the completed study.
 ## ABSTRACT
 
 This project builds a tool for finding songs with similar instrumental or vocal parts. It uses Demucs to separate uploaded audio into stems (vocals, drums, bass, and other), and the user selects one stem to find songs containing a similar stem. Indexed
-stems are searched using rhythm, timbre, and ordered pitch intervals when melody is detectable. Optional MuQ search compares learned stem embeddings on PREVIEWS and saved uploads. The application uses 15-second queries, a persistent library for saved uploads, and a query-centered graph with playable results.
+stems are searched using rhythm, timbre, and ordered pitch intervals when melody is detectable. Optional MuQ search compares learned stem embeddings on PREVIEWS and saved uploads. The application uses 15-second queries, a persistent library for saved uploads, and a query-centered map with playable results.
 In a completed one-listener pilot on PREVIEWS, the three search systems won 22/30, 24/30, and 25/30 comparisons against random on the same non-drum anchors,
 respectively for Chroma + MFCC, timbre + rhythm, and timbre + rhythm + melody.
 Stem-specific weighting and structure-based search remain future work.

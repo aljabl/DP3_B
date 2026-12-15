@@ -5,3 +5,4 @@ demucs>=4,<5
 librosa>=0.11,<2
 numpy>=2,<3
 pandas>=2,<4
+umap-learn>=0.5.9,<0.6

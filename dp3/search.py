@@ -1,6 +1,6 @@
 """Search indexed stems with the descriptors from :mod:`dp3.features`."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from io import BytesIO
 import json
@@ -48,6 +48,8 @@ class SearchResult:
     song_title: str | None = None
     match_start_seconds: float | None = None
     match_duration_seconds: float | None = None
+    window_row: int | None = field(default=None, repr=False, compare=False)
+    aligned_features: dict[str, np.ndarray] | None = field(default=None, repr=False, compare=False)
 
     @property
     def title(self) -> str:
@@ -317,7 +319,8 @@ def _refine_window_results(results: list[SearchResult], mix_bytes: bytes, stem_b
                                                  origin + start / rate)
             if aligned_start is not None:
                 results[i] = replace(result, similarity=min(1.0, score),
-                                     match_start_seconds=aligned_start)
+                                     match_start_seconds=aligned_start,
+                                     aligned_features={facet: candidate[facet] for facet in scaling})
     results.sort(key=lambda result: result.similarity, reverse=True)
 
 
@@ -620,9 +623,11 @@ class SimilarityIndex:
                 window_start = catalog_window_start(mix_path, stem_path, window_start)
                 if window_start is None:
                     continue
+            window_row = row.get("row") if window_start is not None else None
             results.append(SearchResult(dataset, track_id, matched_stem,
                                         float(scores[position]), mix_path, stem_path,
                                         artist, title, window_start,
-                                        window_duration))
+                                        window_duration,
+                                        window_row=int(window_row) if pd.notna(window_row) else None))
             seen_songs.add(song_key)
         return results
