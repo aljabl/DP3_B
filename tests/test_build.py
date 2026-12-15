@@ -16,7 +16,6 @@ from datasets import get_tracks
 from dp3 import config
 from dp3.cache import FeatureCache
 from dp3.search import SimilarityIndex
-from dp3.stem_service import stem_names
 
 
 class BuildTests(unittest.TestCase):
@@ -27,7 +26,7 @@ class BuildTests(unittest.TestCase):
             original.parent.mkdir(parents=True)
             sf.write(original, np.full(8000, 0.2, dtype=np.float32), 8000)
             track_id = "saved-snippet"
-            names = stem_names("htdemucs_6s")
+            names = config.STEM_NAMES
             feature_dir = root / "features" / "user_added" / track_id
             feature_dir.mkdir(parents=True)
             (feature_dir / "meta.json").write_text(json.dumps({
@@ -62,7 +61,7 @@ class BuildTests(unittest.TestCase):
                 with patch.object(build, "StemSeparator", return_value=separator) as factory:
                     self.assertEqual(build.stage_separate([track], "user_added"), 0)
                     self.assertEqual(build.stage_separate([track], "user_added"), 0)
-                    factory.assert_called_once_with("htdemucs_6s")
+                    factory.assert_called_once_with()
                 with patch.object(build, "FeatureExtractor", return_value=extractor):
                     self.assertEqual(build.stage_extract([track], "user_added"), 0)
                     self.assertEqual(build.stage_extract([track], "user_added"), 0)
@@ -71,6 +70,11 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual({path.stem for path in stem_dir.glob("*.flac")}, set(names))
 
                 build.stage_table()
+                # Older metadata can still reference a stem we no longer load.
+                meta_path = feature_dir / "meta.json"
+                meta = json.loads(meta_path.read_text())
+                meta["rows"].append({"stem": "retired_stem", "row": -1})
+                meta_path.write_text(json.dumps(meta))
                 index = SimilarityIndex.load(root)
                 self.assertEqual(index.user_titles[track_id], "Saved Song")
                 self.assertEqual(set(index.rows["clip_seconds"]), {15})

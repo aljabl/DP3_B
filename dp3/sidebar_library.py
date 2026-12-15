@@ -2,11 +2,9 @@
 
 from contextlib import closing
 from hashlib import sha256
-import json
 from pathlib import Path
 import sqlite3
 
-from . import config
 from .library import catalog_path, catalog_snippets, library_writer
 from .upload import AudioUploadError, UploadedAudio, inspect_audio, whole_clip_audio
 
@@ -64,15 +62,5 @@ def load_sidebar_library(data_root: Path) -> dict[str, UploadedAudio]:
             upload.artist = song.artist
         else:
             uploads[f"saved_{snippet.id}"] = upload
-        try:
-            metadata = json.loads(snippet.features.with_name("meta.json").read_text())
-        except (OSError, ValueError):
-            metadata = None
-        model = metadata.get("model_name") if isinstance(metadata, dict) else None
-        if not isinstance(model, str) or model not in config.SEPARATION_MODELS:
-            names = {path.stem for path in snippet.stems.files}
-            model = next((name for name, stems in config.SEPARATION_MODELS.items()
-                          if names == set(stems)), None)
         upload.saved_snippet_id = snippet.id
-        upload.saved_model_name = model
     return uploads

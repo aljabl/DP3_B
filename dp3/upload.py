@@ -39,7 +39,6 @@ class UploadedAudio:
     clip_seconds: int = CLIP_SECONDS
     original_clip_start: float | None = None
     saved_snippet_id: str | None = None
-    saved_model_name: str | None = None
 
     @property
     def duration_seconds(self) -> float:

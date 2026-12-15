@@ -41,7 +41,7 @@ def window_starts(duration: float, seconds: int = 15) -> list[float]:
 
 def _included_rows(index: SimilarityIndex, seconds: int,
                    datasets: set[str] | None = None) -> pd.DataFrame:
-    rows = index.rows[index.rows["status"] == "ok"]
+    rows = index.rows[(index.rows["status"] == "ok") & index.rows["stem"].isin(config.STEM_NAMES)]
     if seconds == 30 and "clip_seconds" in rows:
         rows = rows[rows["clip_seconds"] != 15]
     if datasets is not None:
@@ -256,7 +256,9 @@ def build_window_index(index: SimilarityIndex, *, seconds: int = 15,
 
 
 def load_window_index(index: SimilarityIndex, stem: str | None, seconds: int = 15) -> SimilarityIndex:
-    """Load indexed windows for one or all stem types into the score engine."""
+    """Load indexed windows for the requested stem types into the score engine."""
+    if stem is not None and stem not in config.STEM_NAMES:
+        raise SearchError(f"Unsupported stem: {stem}.")
     complete, total = index_progress(index, seconds)
     if complete < total:
         raise SearchError(f"The {seconds}-second index is incomplete ({complete}/{total} songs).")
@@ -272,7 +274,8 @@ def load_window_index(index: SimilarityIndex, stem: str | None, seconds: int = 1
             (stem,) if stem is not None else (),
         ).fetchall()
     saved = [row for row in saved
-             if row[0] != "user_added" or (row[0], row[1]) in index.source_paths]
+             if row[2] in config.STEM_NAMES
+             and (row[0] != "user_added" or (row[0], row[1]) in index.source_paths)]
     if not saved:
         scope = stem or "stem"
         raise SearchError(f"No {seconds}-second {scope} windows could be indexed.")

@@ -12,6 +12,7 @@ import unicodedata
 from urllib.parse import quote
 from uuid import uuid4
 
+from .config import STEM_NAMES
 from .upload import bytes_match_file, normalize_artist
 
 
@@ -81,7 +82,8 @@ def _read_songs(connection: sqlite3.Connection, data_root: Path,
             stem_dir = data_root / "stems" / "user_added" / snippet_id
             songs[song_id][2].append(Snippet(
                 snippet_id, length, data_root / "audio" / "user_added" / audio,
-                Stems(tuple(sorted(stem_dir.glob("*.flac")))), feature_dir / "vectors.npz",
+                Stems(tuple(path for path in sorted(stem_dir.glob("*.flac"))
+                            if path.stem in STEM_NAMES)), feature_dir / "vectors.npz",
             ))
     return [Song(song_id, song_title, artist, tuple(snippets))
             for song_id, (song_title, artist, snippets) in songs.items()]

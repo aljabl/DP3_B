@@ -184,6 +184,7 @@ class SimilarityIndex:
 
         try:
             rows = pd.read_csv(index_dir / "embeddings_index.csv", dtype={"track_id": str})
+            rows = rows[rows["stem"].isin(config.STEM_NAMES)]
             with np.load(index_dir / "embeddings.npz", allow_pickle=False) as saved:
                 vectors = _saved_vectors(saved, policy)
 
@@ -225,8 +226,11 @@ class SimilarityIndex:
                        array.shape[1] != vectors[facet].shape[1]
                        for facet, array in extra.items()):
                     continue
+                supported = [item for item in meta["rows"] if item["stem"] in config.STEM_NAMES]
+                if not supported:
+                    continue
                 entry_rows = []
-                for item in meta["rows"]:
+                for item in supported:
                     local_row = int(item["row"])
                     if local_row < -1 or local_row >= count:
                         raise ValueError("Invalid row in saved upload features")
@@ -240,7 +244,7 @@ class SimilarityIndex:
                         "meter_confidence": meta.get("meter_confidence", 0.0),
                     })
                 if not all((data_root / "stems" / "user_added" / folder.name /
-                            f"{item['stem']}.flac").is_file() for item in meta["rows"]):
+                            f"{item['stem']}.flac").is_file() for item in supported):
                     continue
             except (OSError, ValueError, KeyError, TypeError):
                 continue

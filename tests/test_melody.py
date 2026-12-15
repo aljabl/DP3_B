@@ -53,9 +53,9 @@ class MelodyTests(unittest.TestCase):
             rows = []
             names = ("wrong_order", "same_order", "no_melody", "different", "other")
             for i, name in enumerate(names):
-                rows.append(dict(dataset="previews", track_id=name, stem="guitar", status="ok", row=i))
+                rows.append(dict(dataset="previews", track_id=name, stem="other", status="ok", row=i))
                 for path in (root / "audio" / "previews" / f"{name}.wav",
-                             root / "stems" / "previews" / name / "guitar.flac"):
+                             root / "stems" / "previews" / name / "other.flac"):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
             base = np.array([[1, 1], [1, 1], [1, 1], [0, 2], [2, 1]], dtype=np.float32)
@@ -64,10 +64,10 @@ class MelodyTests(unittest.TestCase):
             ])}
             index = SimilarityIndex(pd.DataFrame(rows), vectors, root)
             baseline_query = {"timbre": np.array([0.8, 0.85]), "rhythm": np.array([0.8, 0.85])}
-            baseline = index.search("guitar", baseline_query, limit=4)
-            augmented = index.search("guitar", {**baseline_query, "melody": query_pitch}, limit=4)
+            baseline = index.search("other", baseline_query, limit=4)
+            augmented = index.search("other", {**baseline_query, "melody": query_pitch}, limit=4)
             pitchless = index.search(
-                "guitar", {**baseline_query, "melody": np.zeros_like(query_pitch)}, limit=4
+                "other", {**baseline_query, "melody": np.zeros_like(query_pitch)}, limit=4
             )
             self.assertEqual(baseline[0].track_id, "wrong_order")
             self.assertEqual(augmented[0].track_id, "same_order")

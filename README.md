@@ -21,10 +21,9 @@ to disk** beside **Separate**, then click **Separate**.
 The app reads an artist from the audio file's metadata when available and shows
 **Unknown Artist** otherwise. Edit **Song title** and **Artist** in the song
 panel before saving. The saved title and artist appear with search results.
-Use **htdemucs**, the default four-stem Demucs model, to separate vocals,
-drums, bass, and other. The project is standardizing the search library on
-this model because `htdemucs_6s` produced unreliable guitar and piano stems.
-The six-stem option remains in the model picker.
+The app uses **htdemucs** to separate vocals, drums, bass, and other.
+The six-stem model was removed because its guitar and piano outputs were
+unreliable for stem similarity search.
 The app matches saved songs by title and artist. If it finds a single
 uncredited match, it can fill in the artist. Saving a length that the song
 already has keeps the existing audio, stems, and features. A new length is
@@ -142,7 +141,7 @@ The primary goal is to build and evaluate a system that separates songs into the
 
 ## 2. RELATED WORK
 
-Demucs separates music into stems by combining spectrogram and waveform processing [1], and its later versions add transformer layers [2]. DP3 uses the pretrained four-stem model for component-level retrieval. The separate guitar and piano outputs from the six-stem model proved unreliable in this project.
+Demucs separates music into stems by combining spectrogram and waveform processing [1], and its later versions add transformer layers [2]. DP3 uses the pretrained four-stem model for component-level retrieval.
 
 Browsing collections by audio similarity on a 2D map was introduced by Pampalk et al. [3] and extended by Pampalk and Goto [4]. Khulusi et al. [5] survey music visualization. The implemented view places each result at a distance from the query based on its similarity score. A collection-wide UMAP [6] view and pretrained embeddings such as MERT [7] remain possible extensions.
 
@@ -372,7 +371,6 @@ stem-specific weights improve the top results.
 - Reusing separated stems makes it possible to backfill descriptors and
   rebuild index windows without repeating source separation.
 - Test stem-specific weighting with fresh anchors and more listeners.
-  Evaluate guitar and piano separately once their stem quality is reliable.
 - Explore full-mix retrieval, collection-wide visualization, and
   structure-based search using Harmonix beat and section annotations.
 

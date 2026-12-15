@@ -31,11 +31,8 @@ def features_dir(dataset: str) -> Path:
 
 
 # Separation
-SEPARATION_MODEL = "htdemucs"    # default for offline builds and uploads
-SEPARATION_MODELS = {
-    "htdemucs_6s": ("vocals", "drums", "bass", "guitar", "piano", "other"),
-    "htdemucs": ("vocals", "drums", "bass", "other"),
-}
+SEPARATION_MODEL = "htdemucs"
+STEM_NAMES = ("vocals", "drums", "bass", "other")
 
 # Features
 ANALYSIS_SR = 22050                 # stems are stored at 44.1 kHz, analysed at this rate
@@ -73,14 +70,11 @@ MELODY_DIM = len(MELODY_PATTERN_LENGTHS) * MELODY_PATTERNS_PER_LENGTH
 FACET_DIMENSIONS = {TIMBRE: TIMBRE_DIM, RHYTHM: RHYTHM_DIM, MELODY: MELODY_DIM}
 
 # Facets that define similarity for each stem type (drums are unpitched, so no melody).
-# To support a new stem such as piano, add it here.
 FACETS_BY_STEM = {
     "drums": (RHYTHM, TIMBRE),
     "vocals": (RHYTHM, TIMBRE, MELODY),
     "bass": (RHYTHM, TIMBRE, MELODY),
     "other": (RHYTHM, TIMBRE, MELODY),
-    "guitar": (RHYTHM, TIMBRE, MELODY),
-    "piano": (RHYTHM, TIMBRE, MELODY),
 }
 
 IMPLEMENTED_FACETS = (TIMBRE, RHYTHM, MELODY)

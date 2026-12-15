@@ -9,6 +9,7 @@ import shutil
 import soundfile as sf
 import numpy as np
 
+from . import config
 from .facets import FacetPolicy
 
 from contextlib import contextmanager
@@ -57,8 +58,9 @@ class StemCache(Cache):
                 sf.write(folder / f"{name}.flac", np.asarray(audio).T, sample_rate, subtype="PCM_16")
 
     def paths(self, key: str) -> dict:
-        """Maps stem name -> file path for every stem stored for this track."""
-        return {p.stem: p for p in sorted(self.path(key).glob("*.flac"))}
+        """Map supported stem names to their cached files."""
+        return {p.stem: p for p in sorted(self.path(key).glob("*.flac"))
+                if p.stem in config.STEM_NAMES}
 
 class FeatureCache(Cache):
     """Features of each track as <root>/<file_id>/{features.npz, meta.json}.
@@ -87,7 +89,7 @@ class FeatureCache(Cache):
         return {
             stem: missing
             for stem, info in meta["stems"].items()
-            if info["status"] == "ok"
+            if stem in config.STEM_NAMES and info["status"] == "ok"
             if (missing := tuple(f for f in policy.facets_for(stem)
                                  if f"{stem}__{f}" not in names))
         }
@@ -145,6 +147,8 @@ class FeatureCache(Cache):
         stems = {}
         with np.load(folder / "features.npz", allow_pickle=False) as data:
             for name, info in meta["stems"].items():
+                if name not in config.STEM_NAMES:
+                    continue
                 stems[name] = dict(info)
                 if info["status"] == "ok":
                     for k in (*self._ARRAYS, *FacetPolicy().facets_for(name)):

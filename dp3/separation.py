@@ -9,16 +9,16 @@ from demucs.pretrained import get_model
 from . import config
 
 class StemSeparator:
-    """Wrapper for a pretrained Demucs model (default is the 6-stem model). Takes an audio file as input, returns named stems."""
+    """Separate audio into four stems with pretrained Demucs."""
 
-    def __init__(self, model_name:str = config.SEPARATION_MODEL):
+    def __init__(self):
         if torch.cuda.is_available():
             self.device = "cuda"
         elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
             self.device = "mps"
         else:
             self.device = "cpu"
-        self.model = get_model(model_name).to(self.device).eval()
+        self.model = get_model(config.SEPARATION_MODEL).to(self.device).eval()
         self.sample_rate = self.model.samplerate
 
     def separate(self, path: str) -> tuple:

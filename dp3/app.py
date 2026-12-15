@@ -17,7 +17,7 @@ from dp3.save_audio import save_and_index_upload
 from dp3.search import (SimilarityIndex, SearchResult, excerpt_file_bytes,
                         query_descriptors, query_window_descriptors)
 from dp3.sidebar_library import load_sidebar_library, save_sidebar_clip
-from dp3.stem_service import DATA_ROOT, load_cached_stems, load_or_separate, stem_cache_key, stem_names
+from dp3.stem_service import DATA_ROOT, load_cached_stems, load_or_separate, stem_cache_key
 from dp3.ui import EMPTY_MAP, apply_style, install_stem_pane_resizer, waveform_player_html
 from dp3.window_index import (build_window_index, index_failure_count, index_progress,
                               load_window_index, window_index_path)
@@ -33,15 +33,12 @@ from dp3.upload import (
 )
 
 
-DISPLAY_STEMS = ("vocals", "drums", "bass", "other", "guitar", "piano")
-
-
 @st.cache_resource
-def get_separator(model_name: str):
+def get_separator():
     """Load Demucs only when an uncached clip needs separation."""
     from dp3.separation import StemSeparator
 
-    return StemSeparator(model_name)
+    return StemSeparator()
 
 
 @st.cache_resource
@@ -194,13 +191,10 @@ def _update_song_metadata(upload: UploadedAudio, audio_id: str) -> None:
 def _save_selected_snippet(
     upload: UploadedAudio,
     stem_results: dict[str, dict[str, bytes]],
-    model_name: str,
 ) -> Path:
     """Persist a query clip and its search features."""
     title = upload.title or Path(upload.name).stem
-    return save_and_index_upload(
-        upload, title, stem_results, get_separator, model_name=model_name,
-    )
+    return save_and_index_upload(upload, title, stem_results, get_separator)
 
 
 def show_library(uploads: dict[str, UploadedAudio], selected_id: str | None) -> None:
@@ -367,21 +361,6 @@ def show_song_audio(upload: UploadedAudio, audio_id: str) -> bool:
                 _keep_library_clip(upload, audio_id)
                 st.rerun()
 
-    models = tuple(config.SEPARATION_MODELS)
-    default_model = upload.saved_model_name
-    if default_model is None and upload.original_clip_start is not None and upload.clip_bytes is not None:
-        four_key = stem_cache_key(upload, "htdemucs")
-        if (DATA_ROOT / "stems" / "uploads" / four_key).is_dir():
-            default_model = "htdemucs"
-    st.selectbox(
-        "Demucs model",
-        options=models,
-        index=models.index(default_model) if default_model else 0,
-        format_func=lambda model: f"{len(stem_names(model))} stems ({model})",
-        key=f"demucs_model_{audio_id}",
-        help="The 4-stem model provides vocals, drums, bass, and other. "
-             "The 6-stem model also provides guitar and piano.",
-    )
     return selected_crop_saved
 
 
@@ -390,7 +369,7 @@ def show_stems(stems: dict[str, bytes], clip_key: str) -> str | None:
     selected = st.session_state.get(f"selected_stem_{clip_key}")
     st.html('<div class="eyebrow stems-heading">STEMS</div>')
 
-    for stem in DISPLAY_STEMS:
+    for stem in config.STEM_NAMES:
         if stem not in stems:
             continue
         row_key = "selected_stem_row" if stem == selected else f"stem_row_{stem}"
@@ -428,13 +407,12 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
         if not show_song_audio(upload, audio_id):
             return None, None, None
 
-        model_name = st.session_state[f"demucs_model_{audio_id}"]
-        clip_key = stem_cache_key(upload, model_name)
+        clip_key = stem_cache_key(upload)
         stem_results: dict[str, dict[str, bytes]] = st.session_state.setdefault("stem_results", {})
         stems = stem_results.get(clip_key)
         checked = st.session_state.setdefault("checked_stem_cache", set())
         if upload.original_clip_start is not None and stems is None and clip_key not in checked:
-            stems = load_cached_stems(upload, stem_results, data_root=DATA_ROOT, model_name=model_name)
+            stems = load_cached_stems(upload, stem_results, data_root=DATA_ROOT)
             checked.add(clip_key)
         disk_saves = st.session_state.setdefault("disk_saved_clips", {})
         save_key = (clip_key, upload.clip_seconds, upload.title, upload.artist)
@@ -451,7 +429,7 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
             should_save = save_to_disk and save_key not in disk_saves
             with separate:
                 clicked = st.button(
-                    f"Separate into {len(stem_names(model_name))} stems",
+                    "Separate into 4 stems",
                     key=f"separate_{audio_id}", use_container_width=True,
                     disabled=stems is not None and not should_save,
                 )
@@ -460,13 +438,13 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
                             else "Checking cached stems and running Demucs if needed..."):
                 try:
                     if should_save:
-                        saved_path = _save_selected_snippet(upload, stem_results, model_name)
+                        saved_path = _save_selected_snippet(upload, stem_results)
                         disk_saves[save_key] = str(saved_path)
                         st.session_state[f"disk_save_notice_{clip_key}"] = (
                             "Saved the snippet and stems to disk for similarity search."
                         )
                     else:
-                        load_or_separate(upload, stem_results, get_separator, model_name=model_name)
+                        load_or_separate(upload, stem_results, get_separator)
                 except SnippetAlreadySaved as exc:
                     disk_saves[save_key] = str(exc.snippet.audio_file)
                     notice = f"A {exc.snippet.length}-second snippet is already saved."

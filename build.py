@@ -10,6 +10,7 @@ simply be started again.
 import argparse
 import json
 import os
+from functools import lru_cache
 from io import BytesIO
 from tempfile import TemporaryDirectory
 import time
@@ -28,7 +29,7 @@ from dp3.features import FeatureExtractor, load_mono
 from dp3.facets import FacetPolicy
 from dp3.evaluate import ListeningTest
 from dp3.save_audio import upload_feature_record
-from dp3.stem_service import load_or_separate, stem_names
+from dp3.stem_service import load_or_separate
 from dp3.upload import CLIP_TOLERANCE_SECONDS, inspect_audio, whole_clip_audio
 
 SEPARATION_COLUMNS = ["file_id", "status", "time_s", "residual", "error"]
@@ -156,14 +157,6 @@ def library_features(track) -> tuple[Path, dict]:
     return folder, meta
 
 
-def library_model(meta: dict, paths: dict[str, Path]) -> str:
-    if meta.get("model_name") in config.SEPARATION_MODELS:
-        return meta["model_name"]
-    names = {row["stem"] for row in meta.get("rows", ())} or set(paths)
-    return next((model for model, sources in config.SEPARATION_MODELS.items() if names == set(sources)),
-                config.SEPARATION_MODEL)
-
-
 def readable_stem(path: Path, duration: float) -> bool:
     try:
         info = sf.info(path)
@@ -172,37 +165,27 @@ def readable_stem(path: Path, duration: float) -> bool:
         return False
 
 
-def library_stems(track, cache: StemCache, meta: dict) -> tuple[str, set[str]]:
+def missing_library_stems(track, cache: StemCache) -> set[str]:
     paths = cache.paths(track.file_id)
-    model = library_model(meta, paths)
-    needed = set(stem_names(model))
-    if not needed.intersection(paths):
-        return model, needed
+    needed = set(config.STEM_NAMES)
+    if not paths:
+        return needed
     duration = sf.info(track.path).duration
-    return model, {name for name in needed if name not in paths or not readable_stem(paths[name], duration)}
+    return {name for name in needed if name not in paths or not readable_stem(paths[name], duration)}
 
 
 def stage_separate_library(tracks) -> int:
     cache = StemCache(config.stems_dir("user_added"))
-    models = {}
-
-    def get_model(name):
-        if name not in models:
-            models[name] = StemSeparator(name)
-        return models[name]
-
-    def plan(track):
-        _, meta = library_features(track)
-        return library_stems(track, cache, meta)
+    separator = lru_cache(maxsize=1)(StemSeparator)
 
     def process(track):
-        model, missing = plan(track)
+        missing = missing_library_stems(track, cache)
         upload = inspect_audio(track.path.name, track.path.read_bytes())
         upload.clip_seconds = track.clip_seconds
         upload.clip_start_seconds = 0.0
         upload.clip_bytes = whole_clip_audio(upload, None)
         ram_cache = {}
-        stems, _ = load_or_separate(upload, ram_cache, get_model, data_root=config.DATA, model_name=model)
+        stems, _ = load_or_separate(upload, ram_cache, separator, data_root=config.DATA)
         with TemporaryDirectory(prefix=f".{track.file_id}-", dir=cache.root) as temp:
             folder = Path(temp)
             for name in sorted(missing):
@@ -214,7 +197,7 @@ def stage_separate_library(tracks) -> int:
                 path.replace(destination / path.name)
         return {}
 
-    return run_stage(tracks, lambda track: not plan(track)[1],
+    return run_stage(tracks, lambda track: not missing_library_stems(track, cache),
                      RunLog(cache.root / "separation_log.csv", SEPARATION_COLUMNS), process)
 
 
@@ -226,12 +209,13 @@ def stage_extract_library(tracks) -> int:
 
     def is_cached(track):
         folder, meta = library_features(track)
-        model, missing = library_stems(track, stems_cache, meta)
+        missing = missing_library_stems(track, stems_cache)
         vectors_path = folder / "vectors.npz"
-        if missing or not vectors_path.is_file() or not meta.get("rows"):
+        saved_names = {row["stem"] for row in meta.get("rows", ())}
+        if missing or not vectors_path.is_file() or saved_names != set(config.STEM_NAMES):
             return False
         stem_paths = stems_cache.paths(track.file_id)
-        stems_updated = max(stem_paths[name].stat().st_mtime_ns for name in stem_names(model))
+        stems_updated = max(stem_paths[name].stat().st_mtime_ns for name in config.STEM_NAMES)
         inputs_updated = max(stems_updated, track.path.stat().st_mtime_ns)
         if min(vectors_path.stat().st_mtime_ns, (folder / "meta.json").stat().st_mtime_ns) < inputs_updated:
             return False
@@ -243,14 +227,14 @@ def stage_extract_library(tracks) -> int:
 
     def process(track):
         folder, meta = library_features(track)
-        model, missing = library_stems(track, stems_cache, meta)
+        missing = missing_library_stems(track, stems_cache)
         if missing:
             raise FileNotFoundError(f"missing or unreadable stems ({', '.join(sorted(missing))})")
         paths = stems_cache.paths(track.file_id)
         features = extractor.analyze(load_mono(track.path),
-                                     {name: load_mono(paths[name]) for name in stem_names(model)})
+                                     {name: load_mono(paths[name]) for name in config.STEM_NAMES})
         fields, vectors = upload_feature_record(features)
-        meta.update(fields, model_name=model)
+        meta.update(fields)
         folder.mkdir(exist_ok=True)
         with TemporaryDirectory(prefix=".extract-", dir=folder) as temp:
             staged = Path(temp)
@@ -328,7 +312,7 @@ def backfill_upload_melody(features_dir: Path, stems_dir: Path, extractor) -> No
             for row in rows:
                 stem = row["stem"]
                 position = int(row["row"])
-                if position < 0 or config.MELODY not in policy.facets_for(stem):
+                if position < 0 or stem not in config.STEM_NAMES or config.MELODY not in policy.facets_for(stem):
                     continue
                 audio = load_mono(stems_dir / folder.name / f"{stem}.flac")
                 melody[position] = extractor.extract(audio)

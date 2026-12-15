@@ -17,7 +17,7 @@ from dp3.library import (SnippetAlreadySaved, catalog_snippets, claim_song, corr
 from dp3.migrate_library import migrate_library
 from dp3.save_audio import USER_ADDED_DIR, save_and_index_upload, save_uploaded_audio
 from dp3.search import SearchError, SimilarityIndex
-from dp3.stem_service import STEM_NAMES, load_or_separate, stem_names
+from dp3.stem_service import load_or_separate
 from dp3.upload import AudioUploadError, crop_audio, inspect_audio, whole_clip_audio
 from dp3.window_index import build_window_index, load_window_index
 
@@ -34,8 +34,7 @@ def make_upload(seconds: float):
 
 class SaveAudioTests(unittest.TestCase):
     def test_song_matching_fills_artist_and_skips_an_existing_length(self) -> None:
-        model = "htdemucs"
-        names = stem_names(model)
+        names = config.STEM_NAMES
 
         class Separator:
             sample_rate = SAMPLE_RATE
@@ -60,8 +59,8 @@ class SaveAudioTests(unittest.TestCase):
                 upload.clip_start_seconds = 0.0
                 upload.clip_bytes = crop_audio(upload, 0.0, seconds)
                 return save_and_index_upload(
-                    upload, title, {}, lambda model: Separator(), data_root=root,
-                    extractor_factory=Mock(return_value=extractor), model_name=model,
+                    upload, title, {}, lambda: Separator(), data_root=root,
+                    extractor_factory=Mock(return_value=extractor),
                 )
 
             original = save("Dead Wrong", 30)
@@ -171,7 +170,7 @@ class SaveAudioTests(unittest.TestCase):
         upload.clip_seconds = 15
         upload.clip_start_seconds = 7.0
         upload.clip_bytes = crop_audio(upload, 7.0, 15)
-        names = stem_names("htdemucs_6s")
+        names = config.STEM_NAMES
         query = {"timbre": np.ones(config.TIMBRE_DIM, np.float32),
                  "rhythm": np.ones(config.RHYTHM_DIM, np.float32)}
         separator = Mock(sample_rate=SAMPLE_RATE)
@@ -195,7 +194,7 @@ class SaveAudioTests(unittest.TestCase):
             })
             saved = save_and_index_upload(
                 upload, "Short Clip", {}, Mock(return_value=separator), data_root=root,
-                extractor_factory=Mock(return_value=extractor), model_name="htdemucs_6s",
+                extractor_factory=Mock(return_value=extractor),
             )
             self.assertEqual(saved.parents[3], root / "audio" / "user_added")
             self.assertEqual(saved.name, "Short Clip.wav")
@@ -206,7 +205,7 @@ class SaveAudioTests(unittest.TestCase):
             other.clip_bytes = crop_audio(other, 8.0, 15)
             save_and_index_upload(
                 other, "Another Clip", {}, Mock(return_value=separator), data_root=root,
-                extractor_factory=Mock(return_value=extractor), model_name="htdemucs_6s",
+                extractor_factory=Mock(return_value=extractor),
             )
 
             index = SimilarityIndex.load(root)
@@ -240,63 +239,16 @@ class SaveAudioTests(unittest.TestCase):
             reupload.clip_bytes = whole_clip_audio(reupload, 15)
             _, origin = load_or_separate(
                 reupload, {}, Mock(side_effect=AssertionError("Demucs was called")),
-                data_root=root, model_name="htdemucs_6s",
+                data_root=root,
             )
             self.assertEqual(origin, "disk")
-
-    def test_saved_six_stems_reuse_previous_four_stem_estimates(self) -> None:
-        upload = make_upload(30)
-        upload.clip_bytes = whole_clip_audio(upload)
-        upload.clip_start_seconds = 0.0
-        calls = []
-
-        class Separator:
-            sample_rate = SAMPLE_RATE
-
-            def __init__(self, model_name):
-                self.model_name = model_name
-
-            def separate_array(self, audio, sample_rate):
-                calls.append(self.model_name)
-                level = 0.1 if self.model_name == "htdemucs" else 0.5
-                return {name: np.full((1, audio.shape[1]), level, np.float32)
-                        for name in stem_names(self.model_name)}, 0.0
-
-        class Extractor:
-            def analyze(self, mix, stems):
-                return {"stems": {
-                    name: {"status": "ok", "rms_db": -2.0,
-                           "timbre": np.ones(config.TIMBRE_DIM, np.float32),
-                           "rhythm": np.ones(config.RHYTHM_DIM, np.float32)}
-                    for name in stems
-                }}
-
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            factory = Separator
-            load_or_separate(upload, {}, factory, data_root=root, model_name="htdemucs")
-            saved = save_and_index_upload(
-                upload, "Shared Stems", {}, factory, data_root=root,
-                extractor_factory=Extractor, model_name="htdemucs_6s",
-            )
-            self.assertEqual(calls, ["htdemucs", "htdemucs_6s"])
-            folder = next((root / "features" / "user_added").iterdir())
-            meta = json.loads((folder / "meta.json").read_text())
-            self.assertEqual(meta["shared_stems_model"], "htdemucs")
-            stems_dir = root / "stems" / "user_added" / folder.name
-            vocals = sf.read(stems_dir / "vocals.flac")[0]
-            guitar = sf.read(stems_dir / "guitar.flac")[0]
-            self.assertAlmostEqual(float(vocals.mean()), 0.1, places=3)
-            self.assertAlmostEqual(float(guitar.mean()), 0.5, places=3)
-            self.assertTrue(saved.is_file())
 
     def test_four_stem_upload_is_saved_and_indexed(self) -> None:
         upload = make_upload(30)
         upload.artist = "Four Stem Artist"
         upload.clip_bytes = whole_clip_audio(upload)
         upload.clip_start_seconds = 0.0
-        model_name = "htdemucs"
-        names = stem_names(model_name)
+        names = config.STEM_NAMES
 
         class Separator:
             sample_rate = SAMPLE_RATE
@@ -329,8 +281,8 @@ class SaveAudioTests(unittest.TestCase):
                                 timbre=np.ones((1, config.TIMBRE_DIM), np.float32),
                                 rhythm=np.ones((1, config.RHYTHM_DIM), np.float32))
             saved = save_and_index_upload(
-                upload, "Four Stem Song (Four Stem Artist)", {}, lambda model: Separator(), data_root=root,
-                extractor_factory=Extractor, model_name=model_name,
+                upload, "Four Stem Song (Four Stem Artist)", {}, lambda: Separator(), data_root=root,
+                extractor_factory=Extractor,
             )
             self.assertEqual(saved.name, "Four Stem Song.wav")
             self.assertEqual(saved.parents[3], root / "audio" / "user_added")
@@ -365,15 +317,16 @@ class SaveAudioTests(unittest.TestCase):
             reupload.clip_start_seconds = 0.0
             disk_stems, origin = load_or_separate(
                 reupload, {}, Mock(side_effect=AssertionError("Demucs was called")),
-                data_root=root, model_name=model_name,
+                data_root=root,
             )
             self.assertEqual(origin, "disk")
             self.assertEqual(set(disk_stems), set(names))
 
-    def test_saved_crop_has_six_stems_and_can_be_a_search_result(self) -> None:
+    def test_saved_crop_has_all_default_stems_and_can_be_a_search_result(self) -> None:
         upload = make_upload(31)
         upload.clip_bytes = crop_audio(upload, 1.0)
         upload.clip_start_seconds = 1.0
+        names = config.STEM_NAMES
 
         class Separator:
             sample_rate = SAMPLE_RATE
@@ -381,7 +334,7 @@ class SaveAudioTests(unittest.TestCase):
             def separate_array(self, audio, sample_rate):
                 self.calls += 1
                 return {name: np.full((1, audio.shape[1]), 0.1, np.float32)
-                        for name in STEM_NAMES}, 0.0
+                        for name in names}, 0.0
 
             calls = 0
 
@@ -408,7 +361,7 @@ class SaveAudioTests(unittest.TestCase):
             separator = Separator()
             cache = {}
             saved = save_and_index_upload(
-                upload, "My Saved Crop", cache, lambda model: separator,
+                upload, "My Saved Crop", cache, lambda: separator,
                 data_root=root, extractor_factory=Extractor,
             )
             self.assertEqual(separator.calls, 1)
@@ -417,9 +370,9 @@ class SaveAudioTests(unittest.TestCase):
             self.assertEqual(saved.read_bytes(), upload.clip_bytes)
             index = SimilarityIndex.load(root)
             user_rows = index.rows[index.rows["dataset"] == "user_added"]
-            self.assertEqual(len(user_rows), 6)
+            self.assertEqual(len(user_rows), len(names))
             track_id = user_rows.iloc[0]["track_id"]
-            for stem in STEM_NAMES:
+            for stem in names:
                 path = root / "stems" / "user_added" / track_id / f"{stem}.flac"
                 with sf.SoundFile(path) as audio:
                     self.assertEqual(audio.frames, 30 * SAMPLE_RATE)
@@ -441,7 +394,7 @@ class SaveAudioTests(unittest.TestCase):
                 data_root=root,
             )
             self.assertEqual(origin, "disk")
-            self.assertEqual(set(disk_stems), set(STEM_NAMES))
+            self.assertEqual(set(disk_stems), set(names))
             with self.assertRaises(FileExistsError):
                 save_and_index_upload(upload, "My Saved Crop", cache, Mock(), data_root=root)
 

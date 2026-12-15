@@ -237,14 +237,13 @@ STYLE = """
   }
   .stems-heading { margin: .4rem 0 .65rem; }
   .st-key-stem_row_vocals, .st-key-stem_row_drums, .st-key-stem_row_bass,
-  .st-key-stem_row_guitar, .st-key-stem_row_piano, .st-key-stem_row_other,
+  .st-key-stem_row_other,
   .st-key-selected_stem_row {
     border-radius: .8rem; padding: .18rem .48rem; margin: .05rem 0;
   }
   .st-key-selected_stem_row { background: #43233e; border-left: 3px solid #f461af; }
   .st-key-stem_row_vocals button, .st-key-stem_row_drums button,
-  .st-key-stem_row_bass button, .st-key-stem_row_guitar button,
-  .st-key-stem_row_piano button, .st-key-stem_row_other button,
+  .st-key-stem_row_bass button, .st-key-stem_row_other button,
   .st-key-selected_stem_row button { min-height: 2rem; padding: .15rem .2rem; font-size: .82rem; }
   .st-key-library_panel > [data-testid="stLayoutWrapper"]:has(.st-key-library_song_list) {
     flex: 1 1 0; min-height: 0; overflow-y: auto;

@@ -16,7 +16,7 @@ from dp3 import config
 from dp3.crop_window import waveform_peaks
 from dp3.library import catalog_path, catalog_snippets, claim_song, library_writer
 from dp3.save_audio import save_and_index_upload, save_uploaded_audio
-from dp3.stem_service import load_or_separate, stem_names
+from dp3.stem_service import load_or_separate
 from dp3.upload import (AudioUploadError, crop_audio, inspect_audio, song_identity,
                         source_audio_for_playback)
 
@@ -374,19 +374,15 @@ class UploadTests(unittest.TestCase):
         with sf.SoundFile(BytesIO(upload.clip_bytes)) as clip:
             self.assertEqual(clip.frames, 30 * SAMPLE_RATE)
 
-    def test_model_selector_changes_available_separation(self) -> None:
+    def test_separation_uses_four_stems_without_a_model_picker(self) -> None:
         app = AppTest.from_file(str(APP_PATH)).run()
         app.get("file_uploader")[0].upload("song.wav", audio_bytes(30), "audio/wav").run()
-
-        model = next(field for field in app.selectbox if field.label == "Demucs model")
-        self.assertEqual(model.value, "htdemucs_6s")
-        model.set_value("htdemucs").run()
-
         self.assertFalse(app.exception)
+        self.assertFalse(app.selectbox)
         self.assertTrue(any(button.label == "Separate into 4 stems" for button in app.button))
 
     def test_separation_saves_search_entry_only_when_checked_and_clicked(self) -> None:
-        names = stem_names("htdemucs_6s")
+        names = config.STEM_NAMES
         separator = Mock(sample_rate=SAMPLE_RATE)
         separator.separate_array.return_value = ({
             name: np.full((1, 30 * SAMPLE_RATE), 0.1, np.float32) for name in names
@@ -410,7 +406,6 @@ class UploadTests(unittest.TestCase):
                   patch("dp3.app.save_and_index_upload", save)):
                 app = AppTest.from_string("from dp3.app import main\nmain()").run()
                 app.get("file_uploader")[0].upload("song.wav", audio_bytes(30), "audio/wav").run()
-                app.selectbox[0].set_value("htdemucs_6s").run()
                 separate_key = next(button.key for button in app.button if button.label.startswith("Separate into"))
                 save_key = app.checkbox[0].key
                 columns = app.get("column")
@@ -472,21 +467,19 @@ class UploadTests(unittest.TestCase):
                 self.assertEqual(restored.clip_bytes, audio)
                 next(button for button in restarted.button if button.label == "song").click().run()
                 self.assertFalse(restarted.exception)
-                self.assertEqual(restarted.selectbox[0].value, "htdemucs_6s")
-                self.assertTrue(any(button.label == "Guitar" for button in restarted.button))
+                self.assertTrue(any(button.label == "Vocals" for button in restarted.button))
                 separator.separate_array.assert_called_once()
 
     def test_restarted_sidebar_loads_cached_four_stem_separation(self) -> None:
         separator = Mock(sample_rate=SAMPLE_RATE)
         separator.separate_array.return_value = ({
-            name: np.full((1, 30 * SAMPLE_RATE), 0.1, np.float32) for name in stem_names("htdemucs")
+            name: np.full((1, 30 * SAMPLE_RATE), 0.1, np.float32) for name in config.STEM_NAMES
         }, 0.0)
         script = "from dp3.app import main\nmain()"
         with (patch("dp3.app.get_separator", return_value=separator),
               patch("dp3.app.load_or_separate", partial(load_or_separate, data_root=self.data_root))):
             app = AppTest.from_string(script).run()
             app.get("file_uploader")[0].upload("cached.wav", audio_bytes(30), "audio/wav").run()
-            app.selectbox[0].set_value("htdemucs").run()
             next(button for button in app.button if button.label == "Separate into 4 stems").click().run()
             self.assertEqual(catalog_snippets(self.data_root), {})
 

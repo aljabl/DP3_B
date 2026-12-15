@@ -39,10 +39,10 @@ class WindowIndexTests(unittest.TestCase):
                 mix = root / "audio" / "previews" / f"{name}.wav"
                 mix.parent.mkdir(parents=True, exist_ok=True)
                 mix.write_bytes(_wav(0.1))
-                stem = root / "stems" / "previews" / name / "guitar.flac"
+                stem = root / "stems" / "previews" / name / "other.flac"
                 stem.parent.mkdir(parents=True, exist_ok=True)
                 sf.write(stem, np.zeros(30 * 8000), 8000)
-                rows.append({"dataset": "previews", "track_id": name, "stem": "guitar",
+                rows.append({"dataset": "previews", "track_id": name, "stem": "other",
                              "status": "ok", "row": number})
             base = SimilarityIndex(pd.DataFrame(rows), {
                 "timbre": np.zeros((2, 2), np.float32),
@@ -54,7 +54,7 @@ class WindowIndexTests(unittest.TestCase):
                           else ([8, 0], [0, 1]))
                 melody = np.zeros(config.MELODY_DIM, dtype="<f4")
                 melody[0] = 10 if mix_path.stem == "A" else 20
-                return [("guitar", start * 5000,
+                return [("other", start * 5000,
                          np.asarray(vector, dtype="<f4").tobytes(),
                          np.asarray(vector, dtype="<f4").tobytes(), melody.tobytes())
                         for start, vector in enumerate(values)]
@@ -66,9 +66,9 @@ class WindowIndexTests(unittest.TestCase):
                 self.assertEqual(extract.call_count, 2)
             self.assertEqual(index_progress(base), (2, 2))
 
-            windows = load_window_index(base, "guitar")
+            windows = load_window_index(base, "other")
             np.testing.assert_array_equal(windows.vectors["melody"][:, 0], [10, 10, 20, 20])
-            matches = windows.search("guitar", {
+            matches = windows.search("other", {
                 "timbre": np.array([10, 0], np.float32),
                 "rhythm": np.array([10, 0], np.float32),
             }, distinct_songs=True)
@@ -82,14 +82,14 @@ class WindowIndexTests(unittest.TestCase):
             with closing(sqlite3.connect(database)) as connection, connection:
                 connection.execute("ALTER TABLE windows DROP COLUMN melody")
                 connection.execute("UPDATE completed SET signature = 'legacy'")
-            legacy = load_window_index(base, "guitar")
+            legacy = load_window_index(base, "other")
             self.assertNotIn(config.MELODY, legacy.vectors)
             with patch("dp3.window_index._extract_song", side_effect=fake_extract):
                 self.assertEqual(build_window_index(base, limit=1), (1, 2))
-                partially_updated = load_window_index(base, "guitar")
+                partially_updated = load_window_index(base, "other")
                 np.testing.assert_array_equal(partially_updated.vectors["melody"][:, 0], [10, 10, 0, 0])
                 self.assertEqual(build_window_index(base), (2, 2))
-            updated = load_window_index(base, "guitar")
+            updated = load_window_index(base, "other")
             np.testing.assert_array_equal(updated.vectors["melody"][:, 0], [10, 10, 20, 20])
 
     def test_30_second_window_index_resumes_and_records_match_duration(self) -> None:
@@ -100,10 +100,10 @@ class WindowIndexTests(unittest.TestCase):
                 mix = root / "audio" / "harmonix" / f"{track}.wav"
                 mix.parent.mkdir(parents=True, exist_ok=True)
                 mix.write_bytes(_wav(0.1, 62))
-                stem = root / "stems" / "harmonix" / track / "guitar.flac"
+                stem = root / "stems" / "harmonix" / track / "other.flac"
                 stem.parent.mkdir(parents=True, exist_ok=True)
                 sf.write(stem, np.zeros(62 * 8000), 8000)
-                rows.append({"dataset": "harmonix", "track_id": track, "stem": "guitar",
+                rows.append({"dataset": "harmonix", "track_id": track, "stem": "other",
                              "status": "ok", "row": number})
             index = SimilarityIndex(pd.DataFrame(rows), {}, root)
 
@@ -113,7 +113,7 @@ class WindowIndexTests(unittest.TestCase):
                 for start in window_starts(62, seconds):
                     match = mix_path.stem == "A" and start == 32.0
                     vector = np.asarray([10, 0] if match else [0, 2], dtype="<f4").tobytes()
-                    rows.append(("guitar", round(start * 1000), vector, vector, None))
+                    rows.append(("other", round(start * 1000), vector, vector, None))
                 return rows
 
             with patch("dp3.window_index._extract_song", side_effect=extract) as mocked:
@@ -126,7 +126,7 @@ class WindowIndexTests(unittest.TestCase):
 
             windows = load_window_index(index, None, 30)
             query = {facet: np.asarray([10, 0], np.float32) for facet in ("timbre", "rhythm")}
-            match = windows.search("guitar", query, all_stems=True, distinct_songs=True)[0]
+            match = windows.search("other", query, all_stems=True, distinct_songs=True)[0]
             self.assertEqual(match.track_id, "A")
             self.assertEqual(match.match_start_seconds, 32.0)
             self.assertEqual(match.match_duration_seconds, 30.0)

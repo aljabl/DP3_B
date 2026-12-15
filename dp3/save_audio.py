@@ -18,7 +18,7 @@ from .library import (INVALID_TITLE_CHARS, SnippetAlreadySaved, audio_destinatio
                       find_song, library_writer,
                       record_snippet)
 from .migrate_library import migrate_library
-from .stem_service import DATA_ROOT, load_or_separate, stem_cache_key, stem_names
+from .stem_service import DATA_ROOT, load_or_separate, stem_cache_key
 from .upload import (
     CLIP_SECONDS,
     CLIP_TOLERANCE_SECONDS,
@@ -151,7 +151,6 @@ def save_and_index_upload(
     *,
     data_root: Path = DATA_ROOT,
     extractor_factory=FeatureExtractor,
-    model_name: str = config.SEPARATION_MODEL,
 ) -> Path:
     """Separate and analyze a clip, then publish its audio and search entry.
 
@@ -180,10 +179,9 @@ def save_and_index_upload(
     saved_upload.clip_seconds = upload.clip_seconds
     saved_upload.clip_bytes = whole_clip_audio(saved_upload, None)
     saved_upload.clip_start_seconds = 0.0
-    names = stem_names(model_name)
+    names = config.STEM_NAMES
     stems, _origin = load_or_separate(
         saved_upload, ram_cache, separator_factory, data_root=data_root,
-        model_name=model_name,
     )
     if set(stems) != set(names):
         raise ValueError(f"The song must have all {len(names)} stems before it can be saved.")
@@ -223,12 +221,6 @@ def save_and_index_upload(
                     (folder / "meta.json").write_text(json.dumps({
                         "source_filename": upload.name,
                         "clip_start_seconds": upload.clip_start_seconds,
-                        "model_name": model_name,
-                        "shared_stems_model": (
-                            "htdemucs" if model_name == "htdemucs_6s"
-                            and stem_cache_key(saved_upload, "htdemucs") in ram_cache
-                            else model_name
-                        ),
                         **feature_metadata,
                     }))
                     np.savez_compressed(folder / "vectors.npz", **vectors)
@@ -242,5 +234,5 @@ def save_and_index_upload(
         raise
     if duplicate is not None:
         raise duplicate
-    ram_cache[stem_cache_key(upload, model_name)] = stems
+    ram_cache[stem_cache_key(upload)] = stems
     return song_path
