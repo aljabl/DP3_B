@@ -52,12 +52,12 @@ After separation, select a stem and click **Find similar**. The default
 a detectable pitch sequence. Melody matches ordered intervals between notes,
 so the same phrase can match in a different key. Comparisons involving drums
 or stems with no detectable melody use rhythm and timbre.
-Both search methods compare 15-second windows of the selected stem type. The
-index takes windows from audio already on disk with a 5-second stride and
-includes the final complete window. Search ranks each song by its best match
-and skips sources that cannot supply a full 15 seconds. The results view shows
-a query-centered map and cards for the three highest-ranked matches. Mix and
-stem previews play the complete matched window. A playback allowance below 15
+Both search methods score every indexed 15-second window of the selected stem.
+The index takes windows from audio on disk with a 5-second stride and includes
+the final complete window. A source shorter than 15 seconds contributes one
+window padded with silence. A full recording and a PREVIEWS clip with matching
+title and artist share one result. The highest-scoring window determines
+which recording and timestamp the app plays. A playback allowance below 15
 seconds in `dp3/config.py` hides playback for that result.
 
 The app starts or resumes the Features window index in the background when a
@@ -65,21 +65,41 @@ clip's stems are ready. You can also run
 `python3 -m dp3.window_index --seconds 15` to build or refresh it offline.
 After changing the feature extractors, update the window index so query and
 candidate features use the same procedure. The index reuses the saved stems.
+For tracks in `data/audio/other/full_songs`, first run
+`python3 build.py --dataset other --stage separate`. The build stores those
+stems as mono FLAC at the analysis sample rate.
 
-### Build the 15-second Features maps
+### Explore the UMAP neighborhood
 
-After the 15-second window index is complete, run `python3 -m dp3.stem_umap`
-to fit the vocals, drums, bass, and other maps offline. Use `--stem drums` to
-rebuild just the drum map. The builder saves the local models under `data/index/`.
-Run it again after updating the window index to refresh the catalog dots.
+UMAP turns each usable 15-second stem window's rhythm and timbre descriptors
+into a point on a 2D map. There is a separate map for vocals, drums, bass, and
+other. The gray dots come from the saved map's snapshot of the Features window
+index. A long recording can contribute several points, so its verse and chorus
+can land in different neighborhoods. Silent windows lack usable coordinates.
 
-Run a 15-second **Features** search to see the upload centered in its stem's
-neighborhood, with the top three matches numbered by search rank. The map
-uses rhythm and timbre. Search still uses its full scoring and alignment
-pipeline. The app projects newly indexed matches and alignment-shifted excerpts
-onto the saved map as needed. Click a gray dot to hear its stem excerpt when
-playback is available. The score-based graph is used for MuQ and for searches
-without a saved map.
+Run a 15-second **Features** search to place the uploaded stem on its saved map.
+The app centers the view on the upload and marks the three highest-ranked
+matches. Hover over a gray dot to see its song, artist, stem, and excerpt start
+time. Click it to play the stem excerpt when playback is available. With a dot
+focused, use the arrow keys to browse and Enter to play.
+
+Nearby dots tend to have similar rhythm and timbre. The map can be rotated or
+flipped without changing those neighborhoods. The axes and directions are
+layout coordinates. The numbered pins follow the search scores. Compressing
+the features into two dimensions can change which dots appear closest. Search
+can also use melody and refine a match with a shifted window. Several nearby
+gray dots can belong to the same song, while the top three represent distinct
+songs.
+
+### Build and refresh the UMAPs
+
+After the 15-second Features window index is complete, run
+`python3 -m dp3.stem_umap` to fit the four maps offline and save them under
+`data/index/`. Add `--stem drums` to rebuild just the drum map. Rebuild the
+maps after updating the window index to refresh the gray dots. The app can
+project newly indexed matches and alignment-shifted excerpts onto an existing
+map in the meantime. MuQ and Features searches without a saved map use the
+score-based graph.
 
 ## Search with MuQ
 
@@ -88,7 +108,7 @@ Install the optional model dependencies with
 choose **MuQ model** under **Search using**, and click **Find similar**.
 **Features** is the default and uses the full feature library.
 
-MuQ searches only PREVIEWS and USER_ADDED. The first run downloads the
+The first run downloads the
 [MuQ checkpoint](https://huggingface.co/OpenMuQ/MuQ-large-msd-iter)
 (about 1.33 GB, CC BY-NC 4.0). Inference runs locally. Each stem window
 is resampled to mono 24 kHz. The app averages MuQ's final hidden states
@@ -97,9 +117,8 @@ over time and compares normalized vectors by cosine similarity.
 Selecting MuQ starts or resumes 15-second indexing in
 the background. Click **Find similar** again to include newly indexed stems.
 Run `python -m dp3.muq_search` to prepare the 15-second index offline. The
-databases in `data/index/muq_15.sqlite3` and `data/index/muq_30.sqlite3`
-reuse completed stems and refresh changed files. MuQ indexing is in progress
-in the local library, and MuQ has yet to be evaluated against the feature search.
+database in `data/index/muq_15.sqlite3` reuses completed stems and refreshes
+changed files. MuQ has yet to be evaluated against the feature search.
 
 ## Run the listening test
 
@@ -119,7 +138,7 @@ See [Pilot listening test](#52-pilot-listening-test) for the completed study.
 ## ABSTRACT
 
 This project builds a tool for finding songs with similar instrumental or vocal parts. It uses Demucs to separate uploaded audio into stems (vocals, drums, bass, and other), and the user selects one stem to find songs containing a similar stem. Indexed
-stems are searched using rhythm, timbre, and ordered pitch intervals when melody is detectable. Optional MuQ search compares learned stem embeddings on PREVIEWS and saved uploads. The application uses 15-second queries, a persistent library for saved uploads, and a query-centered map with playable results.
+stems are searched using rhythm, timbre, and ordered pitch intervals when melody is detectable. Optional MuQ search compares learned stem embeddings. The application uses 15-second queries, a persistent library for saved uploads, and a query-centered map with playable results.
 In a completed one-listener pilot on PREVIEWS, the three search systems won 22/30, 24/30, and 25/30 comparisons against random on the same non-drum anchors,
 respectively for Chroma + MFCC, timbre + rhythm, and timbre + rhythm + melody.
 Stem-specific weighting and structure-based search remain future work.
@@ -142,7 +161,7 @@ The primary goal is to build and evaluate a system that separates songs into the
 
 Demucs separates music into stems by combining spectrogram and waveform processing [1], and its later versions add transformer layers [2]. DP3 uses the pretrained four-stem model for component-level retrieval.
 
-Browsing collections by audio similarity on a 2D map was introduced by Pampalk et al. [3] and extended by Pampalk and Goto [4]. Khulusi et al. [5] survey music visualization. The implemented view places each result at a distance from the query based on its similarity score. A collection-wide UMAP [6] view and pretrained embeddings such as MERT [7] remain possible extensions.
+Browsing collections by audio similarity on a 2D map was introduced by Pampalk et al. [3] and extended by Pampalk and Goto [4]. Khulusi et al. [5] survey music visualization. DP3 uses UMAP [6] to project the Features search catalog into four stem-specific maps and display the neighborhood around an upload. A collection-wide full-mix map and pretrained embeddings such as MERT [7] remain possible extensions.
 
 Music similarity is subjective. Berenzweig et al. [8] compare acoustic similarity measures with human judgments, and Flexer [9] shows that disagreement between raters limits how well any similarity measure can be evaluated. This motivates defining similarity per perceptual facets such as rhythm, timbre, and melody. The completed evaluation is a single-listener pilot.
 
@@ -286,7 +305,7 @@ Table 2 lists every performance indicator (PI) and its current status. Basic ind
 | | PI4 | Advanced | Multi-rater, per-facet listening study with rater agreement | Not started |
 | 3. Interface | PI1 | Basic | Streamlit upload, crop, separation, and waveforms | Implemented |
 | | PI2 | Basic | Playback of each stem and the mix | Implemented |
-| | PI3 | Expected | Component selection, query-centred graph, and playable match previews | Implemented |
+| | PI3 | Expected | Component selection, query-centered stem UMAPs, and playable match previews | Implemented |
 | | PI4 | Advanced | User-selectable facet weighting in the search | Not started |
 
 **Table 2.** Status of performance indicators.
