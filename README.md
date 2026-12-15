@@ -16,13 +16,11 @@ snippets go straight to the library and are ready to play or separate.
 The sidebar opens older, longer saved clips using their first 15 seconds.
 Search can use other 15-second windows from those same files.
 To add the clip and stems to similarity search, check **Save snippet and stems
-to disk** beside **Separate**, then click **Separate**.
+to disk** beside **Separate into 4 stems**, then click that button.
 The app reads an artist from the audio file's metadata when available and shows
 **Unknown Artist** otherwise. Edit **Song title** and **Artist** in the song
 panel before saving. The saved title and artist appear with search results.
 The app uses **htdemucs** to separate vocals, drums, bass, and other.
-The six-stem model was removed because its guitar and piano outputs were
-unreliable for stem similarity search.
 The app matches saved songs by title and artist. If it finds a single
 uncredited match, it can fill in the artist. Saving a 15-second snippet that
 the song already has keeps the existing audio, stems, and features.
@@ -30,10 +28,10 @@ the song already has keeps the existing audio, stems, and features.
 New audio is stored under `data/audio/user_added/<title>/<artist>/15s/`.
 Uncredited songs use `Unknown Artist`.
 To correct an existing artist credit, upload the same snippet with the corrected
-artist, select disk saving, and click **Separate**. When the app finds the
-saved audio, click **Correct saved artist to …** to move all saved lengths.
-Crops and ALAC clips are saved as WAV for playback and search results.
-Saving stores the selected model's stems under
+artist, select disk saving, and click **Separate into 4 stems**. When the app
+finds the saved audio, click **Correct saved artist to …** to move all saved lengths.
+New 15-second snippets are saved as WAV for playback and search results.
+Saving stores the four stems under
 `data/stems/user_added/` and their descriptors under `data/features/user_added/`.
 The search index reads those descriptors so the clip can appear in later searches.
 If separation or feature extraction fails, the save is cancelled. Existing
@@ -41,17 +39,16 @@ filenames are never overwritten.
 The app imports older saved clips on the next disk save. To migrate them
 directly, run `python3 -m dp3.migrate_library` from this directory.
 Run `python3 build.py --dataset user_added --stage all` to repair missing
-library stems, refresh features, and update any existing window indexes.
+library stems, refresh features, and update the existing 15-second window index.
 Use `--stage separate` to rebuild stems alone.
 For audio separation, the app checks its session memory and matching stems in
 `data/stems/` before running Demucs. Selecting a restored library clip loads
 its saved or cached stems automatically. Four-stem results are also cached under
 `data/stems/uploads/` so a later session can reuse them.
 After separation, select a stem and click **Find similar**. The default
-**Features** search compares rhythm and timbre, plus melody when both clips have
-a detectable pitch sequence. Melody matches ordered intervals between notes,
-so the same phrase can match in a different key. Comparisons involving drums
-or stems with no detectable melody use rhythm and timbre.
+**Features** search uses available rhythm and timbre descriptors. For pitched
+stems, it can also compare ordered intervals between notes when both clips
+have a detectable pitch sequence. That lets the same phrase match across keys.
 Both search methods score every indexed 15-second window of the selected stem.
 The index takes windows from audio on disk with a 5-second stride and includes
 the final complete window. A source shorter than 15 seconds contributes one
@@ -173,8 +170,9 @@ Audio analysis uses librosa [19]. Section 4 lists the indexed collections.
 
 ## 3. METHOD
 
-The pipeline separates audio into stems, extracts descriptors over 15-second windows, and indexes the descriptors for retrieval. The interface
-uses the top-scoring excerpts for the graph and audio players.
+The pipeline separates audio into stems, extracts descriptors over 15-second
+windows, and indexes the descriptors for retrieval. The results panel shows
+the ranked matches and their playable excerpts alongside the search visualization.
 
 ### 3.1 Separation
 
@@ -191,9 +189,10 @@ where $\hat{x}_s$ are the stems and $x$ is the mix ($r = 0$ for a perfect recons
 Feature extraction uses mono audio at a reduced sample rate. Beat tracking
 runs on the mix for each analysis clip or window. The mix provides the beat
 grid and tempo for the current rhythm descriptor. The window beat tracker
-checks fast grids for recurring accents that support a slower pulse. A stem
-is marked silent and skipped if its relative level falls below the configured
-threshold.
+checks fast grids for recurring accents that support a slower pulse. If it
+cannot establish a beat grid, the rhythm descriptor uses onset periodicity
+when available. A stem below the configured relative level threshold gets
+zero-valued search descriptors for that window.
 
 $$
 L = 20 \log_{10} \frac{\mathrm{RMS}(\text{stem})}{\mathrm{RMS}(\text{mix})}, \tag{2}
@@ -240,16 +239,18 @@ the anchor's combined vector.
   detectable pitch line. This supports matching a phrase across keys.
   Drums use rhythm and timbre.
 
-The search averages standardized cosine scores for rhythm and timbre.
+The search averages the available standardized cosine scores for rhythm and
+timbre.
 If both clips have usable pitch patterns, it adds
 `(1 − baseline score) × melody overlap / 3` to that average. Missing pitch
 leaves the baseline score in effect. Stem-specific weights are proposed for
 a future comparison.
 
-Window search ranks distinct songs by their best same-stem match. For 15-second
-feature search, a second pass checks the first 12 results for shared audio or
-a better alignment of rhythmic onsets near the indexed window. If alignment
-improves the score, search returns the full 15-second aligned excerpt.
+Window search ranks distinct songs by their best same-stem match. Features
+search checks up to 12 shortlisted recordings for shared audio or a better
+alignment of rhythmic onsets near the indexed window. It then keeps the
+highest-scoring excerpt for each song, including any improved 15-second
+alignment.
 
 ### 3.5 Pipeline Infrastructure
 
@@ -272,14 +273,16 @@ rather than source-separation quality.
 
 ### 4.1 Datasets
 
-The search library combines public research collections, chart previews, and
-locally saved clips. The listening pilot used only PREVIEWS.
+The search library supports public research collections, chart previews,
+locally stored full songs, and saved uploads. Search coverage depends on the
+stems and window indexes built locally. The listening pilot used only PREVIEWS.
 
 | Collection | Current role |
 |---|---|
 | FMA (`fma_small`) [20] | Indexed music clips with genre labels |
-| PREVIEWS (iTunes Store previews) | Indexed 30-second chart previews and the pilot's candidate pool |
+| PREVIEWS (iTunes Store previews) | Source previews indexed as 15-second windows and used for the listening pilot |
 | Harmonix [17] | Aligned audio is indexed for retrieval. Its beat and section annotations are available for future structure evaluation. |
+| Local full songs (`data/audio/other/full_songs`) | Source recordings available for separation and 15-second indexing |
 | User-added library | Locally saved clips and their extracted stems and descriptors |
 | MTG-Jamendo and Music4All | Candidate collections for future evaluation |
 
@@ -297,13 +300,13 @@ Table 2 lists every performance indicator (PI) and its current status. Basic ind
 |---|---|---|---|---|
 | 1. Separation and component analysis | PI1 | Basic | Separate songs into four stems with Demucs and cache them on disk | Done |
 | | PI2 | Basic | Beat-synchronous chroma and MFCC per stem, pooled into one embedding per stem | Done |
-| | PI3 | Expected | Extract rhythm and melody descriptors, index the collections, and check separation quality | Descriptors and indexes implemented. The four-stem dataset rebuild is in progress. Formal separation evaluation is pending. |
-| | PI4 | Advanced | Compare pooled facet descriptors with MERT or musicnn | Optional MuQ search implemented for PREVIEWS and saved uploads. Comparative evaluation is pending. |
-| 2. Similarity search | PI1 | Basic | Collection-wide full-mix baseline and UMAP view | Future work |
+| | PI3 | Expected | Extract rhythm and melody descriptors, index the collections, and check separation quality | Descriptors and window indexing implemented. Formal separation evaluation is pending. |
+| | PI4 | Advanced | Compare pooled facet descriptors with MERT or musicnn | Optional MuQ search is available for sources with indexed embeddings. Comparative evaluation is pending. |
+| 2. Similarity search | PI1 | Basic | Collection-wide full-mix baseline and UMAP view | Stem-specific UMAPs are implemented. Full-mix retrieval and visualization are future work. |
 | | PI2 | Basic | Per-stem index and nearest-stem search for 15-second queries | Implemented |
 | | PI3 | Expected | Component-level evaluation and stem-specific facet weighting | Pilot against random completed. Stem-specific weights remain to be tested. |
 | | PI4 | Advanced | Multi-rater, per-facet listening study with rater agreement | Not started |
-| 3. Interface | PI1 | Basic | Streamlit upload, crop, separation, and waveforms | Implemented |
+| 3. Interface | PI1 | Basic | Streamlit upload, separation, and waveforms | Implemented for 15-second uploads |
 | | PI2 | Basic | Playback of each stem and the mix | Implemented |
 | | PI3 | Expected | Component selection, query-centered stem UMAPs, and playable match previews | Implemented |
 | | PI4 | Advanced | User-selectable facet weighting in the search | Not started |
@@ -386,8 +389,8 @@ stem-specific weights improve the top results.
 - Reusing separated stems makes it possible to backfill descriptors and
   rebuild index windows without repeating source separation.
 - Test stem-specific weighting with fresh anchors and more listeners.
-- Explore full-mix retrieval, collection-wide visualization, and
-  structure-based search using Harmonix beat and section annotations.
+- Explore full-mix retrieval and visualization.
+- Evaluate structure-based search using Harmonix beat and section annotations.
 
 ---
 
