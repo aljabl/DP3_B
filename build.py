@@ -10,21 +10,26 @@ simply be started again.
 import argparse
 import json
 import os
+from io import BytesIO
 from tempfile import TemporaryDirectory
 import time
 import traceback
 import numpy as np
 import pandas as pd
+import soundfile as sf
 
 from pathlib import Path
 
 from datasets import harmonix_download, get_tracks
 from dp3 import config
-from dp3.cache import Cache, StemCache, FeatureCache, RunLog
+from dp3.cache import StemCache, FeatureCache, RunLog
 from dp3.separation import StemSeparator
 from dp3.features import FeatureExtractor, load_mono
 from dp3.facets import FacetPolicy
 from dp3.evaluate import ListeningTest
+from dp3.save_audio import upload_feature_record
+from dp3.stem_service import load_or_separate, stem_names
+from dp3.upload import CLIP_TOLERANCE_SECONDS, inspect_audio, whole_clip_audio
 
 SEPARATION_COLUMNS = ["file_id", "status", "time_s", "residual", "error"]
 EXTRACTION_COLUMNS = ["file_id", "status", "time_s", "tempo", "n_beats",
@@ -57,21 +62,19 @@ def describe_error(e: Exception) -> str:
     message = str(e).replace("\n", " ")[:200]
     return f"{type(e).__name__}: {message} [{where}]"
 
-def run_stage(tracks, cache: Cache, log: RunLog, process):
+def run_stage(tracks, is_cached, log: RunLog, process) -> int:
     """Skip cached tracks; for the rest call process(track) -> dict of log fields.
     process is responsible for saving its result to the cache (saves are atomic).
     A track that raises is logged as failed and left uncached, so it is retried next run."""
 
+    failures = 0
     for i, track in enumerate(tracks, 1):
-        if cache.has(track.file_id):
-            # Track has been processed, skip
-            print(f"[{i}/{len(tracks)}] skip {track.file_id} (cached)")
-            continue
-
-        print(f"[{i}/{len(tracks)}] {track.file_id}")
         start = time.perf_counter()
-
         try:
+            if is_cached(track):
+                print(f"[{i}/{len(tracks)}] skip {track.file_id} (cached)")
+                continue
+            print(f"[{i}/{len(tracks)}] {track.file_id}")
             fields = process(track)
 
         except Exception as e:
@@ -79,18 +82,22 @@ def run_stage(tracks, cache: Cache, log: RunLog, process):
             error = describe_error(e)
             print(f"  FAILED {track.file_id}: {error}")
             log.add(file_id=track.file_id, status="failed", error=error)
+            failures += 1
             continue
 
         log.add(file_id=track.file_id, status="ok",
                 time_s=round(time.perf_counter() - start, 2), **fields)
+    return failures
 
 def stage_separate(tracks, dataset: str):
+    if dataset == "user_added":
+        return stage_separate_library(tracks)
     # Get existing stems
     cache = StemCache(config.stems_dir(dataset))
 
     if all(cache.has(t.file_id) for t in tracks):
         print("separate: everything cached")
-        return
+        return 0
 
     separator = StemSeparator()
 
@@ -99,9 +106,12 @@ def stage_separate(tracks, dataset: str):
         cache.save(track.file_id, stems, separator.sample_rate)
         return {"residual": round(residual, 4)}
 
-    run_stage(tracks, cache, RunLog(cache.root / "separation_log.csv", SEPARATION_COLUMNS), process)
+    return run_stage(tracks, lambda t: cache.has(t.file_id),
+                     RunLog(cache.root / "separation_log.csv", SEPARATION_COLUMNS), process)
 
 def stage_extract(tracks, dataset:str):
+    if dataset == "user_added":
+        return stage_extract_library(tracks)
     stems_cache = StemCache(config.stems_dir(dataset))
     cache = FeatureCache(config.features_dir(dataset))
     extractor = FeatureExtractor()
@@ -133,7 +143,129 @@ def stage_extract(tracks, dataset:str):
                 "chroma_time_s": round(result["chroma_time_s"], 2),
                 "mfcc_time_s": round(result["mfcc_time_s"], 2)}
 
-    run_stage(tracks, cache, RunLog(cache.root / "features_log.csv", EXTRACTION_COLUMNS), process)
+    return run_stage(tracks, lambda t: cache.has(t.file_id),
+                     RunLog(cache.root / "features_log.csv", EXTRACTION_COLUMNS), process)
+
+
+def library_features(track) -> tuple[Path, dict]:
+    folder = config.features_dir("user_added") / track.file_id
+    try:
+        meta = json.loads((folder / "meta.json").read_text())
+    except FileNotFoundError:
+        meta = {}
+    return folder, meta
+
+
+def library_model(meta: dict, paths: dict[str, Path]) -> str:
+    if meta.get("model_name") in config.SEPARATION_MODELS:
+        return meta["model_name"]
+    names = {row["stem"] for row in meta.get("rows", ())} or set(paths)
+    return next((model for model, sources in config.SEPARATION_MODELS.items() if names == set(sources)),
+                config.SEPARATION_MODEL)
+
+
+def readable_stem(path: Path, duration: float) -> bool:
+    try:
+        info = sf.info(path)
+        return info.frames > 0 and abs(info.duration - duration) <= CLIP_TOLERANCE_SECONDS
+    except (OSError, sf.LibsndfileError):
+        return False
+
+
+def library_stems(track, cache: StemCache, meta: dict) -> tuple[str, set[str]]:
+    paths = cache.paths(track.file_id)
+    model = library_model(meta, paths)
+    needed = set(stem_names(model))
+    if not needed.intersection(paths):
+        return model, needed
+    duration = sf.info(track.path).duration
+    return model, {name for name in needed if name not in paths or not readable_stem(paths[name], duration)}
+
+
+def stage_separate_library(tracks) -> int:
+    cache = StemCache(config.stems_dir("user_added"))
+    models = {}
+
+    def get_model(name):
+        if name not in models:
+            models[name] = StemSeparator(name)
+        return models[name]
+
+    def plan(track):
+        _, meta = library_features(track)
+        return library_stems(track, cache, meta)
+
+    def process(track):
+        model, missing = plan(track)
+        upload = inspect_audio(track.path.name, track.path.read_bytes())
+        upload.clip_seconds = track.clip_seconds
+        upload.clip_start_seconds = 0.0
+        upload.clip_bytes = whole_clip_audio(upload, None)
+        ram_cache = {}
+        stems, _ = load_or_separate(upload, ram_cache, get_model, data_root=config.DATA, model_name=model)
+        with TemporaryDirectory(prefix=f".{track.file_id}-", dir=cache.root) as temp:
+            folder = Path(temp)
+            for name in sorted(missing):
+                audio, rate = sf.read(BytesIO(stems[name]), dtype="float32", always_2d=True)
+                sf.write(folder / f"{name}.flac", audio, rate, subtype="PCM_16")
+            destination = cache.path(track.file_id)
+            destination.mkdir(exist_ok=True)
+            for path in folder.iterdir():
+                path.replace(destination / path.name)
+        return {}
+
+    return run_stage(tracks, lambda track: not plan(track)[1],
+                     RunLog(cache.root / "separation_log.csv", SEPARATION_COLUMNS), process)
+
+
+def stage_extract_library(tracks) -> int:
+    stems_cache = StemCache(config.stems_dir("user_added"))
+    features_root = config.features_dir("user_added")
+    features_root.mkdir(parents=True, exist_ok=True)
+    extractor = FeatureExtractor()
+
+    def is_cached(track):
+        folder, meta = library_features(track)
+        model, missing = library_stems(track, stems_cache, meta)
+        vectors_path = folder / "vectors.npz"
+        if missing or not vectors_path.is_file() or not meta.get("rows"):
+            return False
+        stem_paths = stems_cache.paths(track.file_id)
+        stems_updated = max(stem_paths[name].stat().st_mtime_ns for name in stem_names(model))
+        inputs_updated = max(stems_updated, track.path.stat().st_mtime_ns)
+        if min(vectors_path.stat().st_mtime_ns, (folder / "meta.json").stat().st_mtime_ns) < inputs_updated:
+            return False
+        try:
+            with np.load(vectors_path, allow_pickle=False) as saved:
+                return all(facet in saved.files for facet in config.IMPLEMENTED_FACETS)
+        except (OSError, ValueError):
+            return False
+
+    def process(track):
+        folder, meta = library_features(track)
+        model, missing = library_stems(track, stems_cache, meta)
+        if missing:
+            raise FileNotFoundError(f"missing or unreadable stems ({', '.join(sorted(missing))})")
+        paths = stems_cache.paths(track.file_id)
+        features = extractor.analyze(load_mono(track.path),
+                                     {name: load_mono(paths[name]) for name in stem_names(model)})
+        fields, vectors = upload_feature_record(features)
+        meta.update(fields, model_name=model)
+        folder.mkdir(exist_ok=True)
+        with TemporaryDirectory(prefix=".extract-", dir=folder) as temp:
+            staged = Path(temp)
+            np.savez_compressed(staged / "vectors.npz", **vectors)
+            (staged / "meta.json").write_text(json.dumps(meta))
+            (staged / "vectors.npz").replace(folder / "vectors.npz")
+            (staged / "meta.json").replace(folder / "meta.json")
+        os.utime(features_root)
+        statuses = [row["status"] for row in fields["rows"]]
+        return {"tempo": round(features["tempo"], 1), "n_beats": features["n_beats"],
+                "n_stems_ok": statuses.count("ok"), "n_stems_silent": statuses.count("silent"),
+                **{k: features[k] for k in ("beat_time_s", "stems_time_s", "chroma_time_s", "mfcc_time_s")}}
+
+    return run_stage(tracks, is_cached, RunLog(features_root / "features_log.csv", EXTRACTION_COLUMNS),
+                     process)
 
 
 def backfill_facets(cache: FeatureCache, stems_cache: StemCache,
@@ -180,7 +312,7 @@ def backfill_facets(cache: FeatureCache, stems_cache: StemCache,
 
 
 def backfill_upload_melody(features_dir: Path, stems_dir: Path, extractor) -> None:
-    """Upgrade the separately stored vectors of previously saved library uploads."""
+    """Upgrade saved upload vectors when the stems needed for melody are readable."""
     policy = FacetPolicy()
     for folder in sorted(features_dir.iterdir()):
         path = folder / "vectors.npz"
@@ -200,7 +332,7 @@ def backfill_upload_melody(features_dir: Path, stems_dir: Path, extractor) -> No
                     continue
                 audio = load_mono(stems_dir / folder.name / f"{stem}.flac")
                 melody[position] = extractor.extract(audio)
-        except (OSError, ValueError, KeyError, IndexError) as exc:
+        except (OSError, ValueError, KeyError, IndexError, sf.LibsndfileError) as exc:
             print(f"melody: could not backfill upload {folder.name}: {exc}")
             continue
         vectors[config.MELODY] = melody
@@ -231,6 +363,7 @@ def stage_table():
         extractor = FeatureExtractor()
         if dataset_dir.name == "user_added":
             backfill_upload_melody(dataset_dir, stems_cache.root, extractor.extractors[config.MELODY])
+            continue
 
         for track_id in cache.keys():
             backfill_facets(cache, stems_cache, extractor, track_id)
@@ -331,9 +464,21 @@ def stage_listen(dataset: str, score: bool):
         test.prepare()
         print(f"listen: fill in the rating column of {test.out_dir / 'ratings.csv'}")
 
+
+def refresh_library_windows() -> None:
+    from dp3.search import SimilarityIndex
+    from dp3.window_index import WINDOW_STEPS, build_window_index, window_index_path
+
+    index = SimilarityIndex.load(config.DATA)
+    for seconds in WINDOW_STEPS:
+        if window_index_path(config.DATA, seconds).is_file():
+            complete, total = build_window_index(index, seconds=seconds, datasets={"user_added"})
+            print(f"{seconds}-second library windows indexed for {complete}/{total} snippets")
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--dataset", choices=["harmonix", "fma", "previews"], default="harmonix")
+    p.add_argument("--dataset", choices=["harmonix", "fma", "previews", "user_added"], default="harmonix")
     p.add_argument("--stage",
                    choices=["download", "separate", "extract", "table", "timing", "listen", "all"],
                    default="all",
@@ -344,6 +489,8 @@ def main():
     p.add_argument("--cookies-browser", default="firefox", help="e.g. chrome, firefox, safari, edge") # required for youtube downloads
     p.add_argument("--cookies-file", default=None, help="Netscape-format cookies.txt")
     args = p.parse_args()
+    if args.dataset == "user_added" and args.stage in {"download", "listen"}:
+        p.error(f"--stage={args.stage} does not apply to saved uploads")
 
     stages = ["download", "separate", "extract", "table"] if args.stage == "all" else [args.stage]
 
@@ -351,18 +498,21 @@ def main():
         harmonix_download(args.threshold, args.sleep, args.limit,
                           args.cookies_browser, args.cookies_file)
 
+    failures = 0
     if "separate" in stages or "extract" in stages:
         tracks = get_tracks(args.dataset, args.limit)
         print(f"{len(tracks)} tracks")
 
         if "separate" in stages:
-            stage_separate(tracks, args.dataset)
+            failures += stage_separate(tracks, args.dataset)
 
         if "extract" in stages:
-            stage_extract(tracks, args.dataset)
+            failures += stage_extract(tracks, args.dataset)
 
     if "table" in stages:
         stage_table()
+        if args.dataset == "user_added":
+            refresh_library_windows()
 
     if "timing" in stages:
         stage_timing(args.dataset)
@@ -370,6 +520,8 @@ def main():
     if "listen" in stages or "score" in stages:
         stage_listen(args.dataset, score="score" in stages)
 
+    if args.dataset == "user_added" and failures:
+        raise SystemExit(f"Library build completed with {failures} failed stage operations.")
     print("Done.")
 
 

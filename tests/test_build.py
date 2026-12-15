@@ -5,18 +5,100 @@ from types import SimpleNamespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
+import soundfile as sf
 
 import build
+from datasets import get_tracks
 from dp3 import config
 from dp3.cache import FeatureCache
 from dp3.search import SimilarityIndex
+from dp3.stem_service import stem_names
 
 
 class BuildTests(unittest.TestCase):
+    def test_library_pipeline_repairs_partial_stems_and_indexes_snippet(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = root / "audio" / "user_added" / "Saved Song.wav"
+            original.parent.mkdir(parents=True)
+            sf.write(original, np.full(8000, 0.2, dtype=np.float32), 8000)
+            track_id = "saved-snippet"
+            names = stem_names("htdemucs_6s")
+            feature_dir = root / "features" / "user_added" / track_id
+            feature_dir.mkdir(parents=True)
+            (feature_dir / "meta.json").write_text(json.dumps({
+                "song_filename": original.name, "title": "Saved Song", "artist": "Artist",
+                "clip_seconds": 15, "rows": [{"stem": name, "row": -1} for name in names],
+            }))
+            stem_dir = root / "stems" / "user_added" / track_id
+            stem_dir.mkdir(parents=True)
+            original_stem = stem_dir / "drums.flac"
+            sf.write(original_stem, np.full(8000, 0.25, dtype=np.float32), 8000)
+            drum_bytes = original_stem.read_bytes()
+            separator = Mock(sample_rate=8000)
+            separator.separate_array.return_value = ({
+                name: np.full((1, 8000), 0.1, dtype=np.float32) for name in names
+            }, 0.0)
+            extractor = Mock()
+            extractor.analyze.return_value = {
+                "tempo": 120, "n_beats": 8,
+                "beat_time_s": 0, "stems_time_s": 0, "chroma_time_s": 0, "mfcc_time_s": 0,
+                "stems": {
+                    name: {"status": "ok", "rms_db": -2,
+                           "timbre": np.ones(config.TIMBRE_DIM, np.float32),
+                           "rhythm": np.ones(config.RHYTHM_DIM, np.float32)}
+                    for name in names
+                },
+            }
+
+            with patch.object(config, "DATA", root), patch.object(config, "INDEX_DIR", root / "index"):
+                track, = get_tracks("user_added")
+                self.assertEqual(track.file_id, track_id)
+                self.assertEqual(track.path.parents[2].name, "Saved Song")
+                with patch.object(build, "StemSeparator", return_value=separator) as factory:
+                    self.assertEqual(build.stage_separate([track], "user_added"), 0)
+                    self.assertEqual(build.stage_separate([track], "user_added"), 0)
+                    factory.assert_called_once_with("htdemucs_6s")
+                with patch.object(build, "FeatureExtractor", return_value=extractor):
+                    self.assertEqual(build.stage_extract([track], "user_added"), 0)
+                    self.assertEqual(build.stage_extract([track], "user_added"), 0)
+                extractor.analyze.assert_called_once()
+                self.assertEqual(original_stem.read_bytes(), drum_bytes)
+                self.assertEqual({path.stem for path in stem_dir.glob("*.flac")}, set(names))
+
+                build.stage_table()
+                index = SimilarityIndex.load(root)
+                self.assertEqual(index.user_titles[track_id], "Saved Song")
+                self.assertEqual(set(index.rows["clip_seconds"]), {15})
+                self.assertEqual(set(index.rows["stem"]), set(names))
+
+    def test_table_skips_upload_melody_backfill_for_unreadable_stems(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            saved_vectors = []
+            for track_id in ("missing-stem", "invalid-stem"):
+                folder = root / "features" / "user_added" / track_id
+                folder.mkdir(parents=True)
+                (folder / "meta.json").write_text(json.dumps({"rows": [{"stem": "vocals", "row": 0}]}))
+                path = folder / "vectors.npz"
+                np.savez_compressed(path, timbre=np.ones((1, config.TIMBRE_DIM), dtype=np.float32))
+                saved_vectors.append((path, path.read_bytes()))
+            stem = root / "stems" / "user_added" / "invalid-stem" / "vocals.flac"
+            stem.parent.mkdir(parents=True)
+            stem.write_bytes(b"invalid audio")
+
+            with patch.object(config, "DATA", root), patch.object(config, "INDEX_DIR", root / "index"):
+                build.stage_table()
+
+            self.assertTrue((root / "index" / "embeddings_index.csv").is_file())
+            self.assertTrue((root / "index" / "embeddings.npz").is_file())
+            for path, original in saved_vectors:
+                self.assertEqual(path.read_bytes(), original)
+
     def test_backfill_legacy_upload_preserves_nonmelodic_rows(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

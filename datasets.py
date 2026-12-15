@@ -15,8 +15,11 @@ import pandas as pd
 
 from dp3 import config
 from dp3.cache import RunLog
+from dp3.library import catalog_snippets
+from dp3.migrate_library import migrate_library
 
 Track = namedtuple("Track", ["file_id", "path", "label"])
+LibraryTrack = namedtuple("LibraryTrack", [*Track._fields, "clip_seconds"])
 
 HARMONIX_BASE = "https://raw.githubusercontent.com/urinieto/harmonixset/main/dataset/"
 DOWNLOAD_LOG_COLUMNS = ["file_id", "url", "score", "status", "error"]
@@ -25,6 +28,13 @@ DOWNLOAD_LOG_COLUMNS = ["file_id", "url", "score", "status", "error"]
 def get_tracks(dataset: str, limit: int = None) -> list:
     if dataset == "fma":
         tracks = fma_tracks(limit)
+    elif dataset == "user_added":
+        migrate_library(config.DATA)
+        tracks = [
+            LibraryTrack(snippet.id, snippet.audio_file, song.title, snippet.length)
+            for song, snippet in catalog_snippets(config.DATA).values()
+            if snippet.audio_file.is_file()
+        ]
 
     else:
         try:

@@ -49,6 +49,9 @@ If separation or feature extraction fails, the save is cancelled. Existing
 filenames are never overwritten.
 The app imports older saved clips on the next disk save. To migrate them
 directly, run `python3 -m dp3.migrate_library` from this directory.
+Run `python3 build.py --dataset user_added --stage all` to repair missing
+library stems, refresh features, and update any existing window indexes.
+Use `--stage separate` to rebuild stems alone.
 For audio separation, the app checks its session memory and matching stems in
 `data/stems/` before running Demucs. Selecting a restored library clip loads
 its saved or cached stems automatically. Four-stem results are also cached under
