@@ -70,11 +70,13 @@ def run_stage(tracks, is_cached, log: RunLog, process) -> int:
     return failures
 
 def stage_separate(tracks, dataset: str):
+    """Cache Demucs stems for dataset audio or repair saved-upload stems."""
     if dataset == "user_added":
         return stage_separate_library(tracks)
     # Get existing stems
     cache = StemCache(config.stems_dir(dataset))
 
+    # Avoid loading Demucs when every track already has saved stems.
     if all(cache.has(t.file_id) for t in tracks):
         print("separate: everything cached")
         return 0
@@ -400,6 +402,7 @@ def refresh_library_windows() -> None:
 
 
 def main():
+    """Run the requested offline library build stages for one dataset."""
     p = argparse.ArgumentParser()
     p.add_argument("--dataset", choices=["harmonix", "fma", "previews", "other", "user_added"], default="harmonix")
     p.add_argument("--stage",
@@ -421,6 +424,7 @@ def main():
         harmonix_download(args.threshold, args.sleep, args.limit,
                           args.cookies_browser, args.cookies_file)
 
+    # Find source tracks for the stages that prepare stems and pooled features.
     failures = 0
     if "separate" in stages or "extract" in stages:
         tracks = get_tracks(args.dataset, args.limit)
@@ -432,6 +436,7 @@ def main():
         if "extract" in stages:
             failures += stage_extract(tracks, args.dataset)
 
+    # Publish the pooled feature table and refresh an existing index for saved clips.
     if "table" in stages:
         stage_table()
         if args.dataset == "user_added":

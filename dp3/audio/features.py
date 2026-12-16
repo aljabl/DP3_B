@@ -174,13 +174,15 @@ class FeatureExtractor:
             yield name, level, vectors
 
     def analyze_search_window(self, mix: np.ndarray, stems: dict[str, np.ndarray]) -> dict:
-        """Extract one row per stem, even when the mix has no reliable beat grid."""
+        """Compute the stem descriptors shared by the window index and Features queries."""
+        # Derive rhythm context from the mix, falling back to an empty beat grid.
         try:
             tempo, _, times = self.track_beats(mix)
         except ValueError:
             tempo, times = 0.0, np.empty(0)
         context = self.extractors[config.RHYTHM].context(mix, times, tempo)
         results = {}
+        # Keep a row for quiet stems by filling their descriptors with zeros.
         for name, _, vectors in self._analyze_stems(mix, stems, context):
             results[name] = vectors if vectors is not None else {
                 facet: np.zeros(config.FACET_DIMENSIONS[facet], dtype=np.float32)

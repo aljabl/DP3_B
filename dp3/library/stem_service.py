@@ -169,11 +169,12 @@ def load_or_separate(
     *,
     data_root: Path = DATA_ROOT,
 ) -> tuple[dict[str, bytes], str]:
-    """Return playable cached stems or run Demucs."""
+    """Get playable stems for a prepared clip, separating it only on a cache miss."""
     stems, origin = _cached_stems(upload, ram_cache, data_root)
     if stems is not None:
         return stems, origin
 
+    # Decode the clip and check that Demucs returned all expected stems.
     names = config.STEM_NAMES
     key = stem_cache_key(upload)
     clip, sample_rate = sf.read(BytesIO(upload.clip_bytes), dtype="float32", always_2d=True)
@@ -181,6 +182,8 @@ def load_or_separate(
     separated, _residual = separator.separate_array(clip.T, sample_rate)
     if set(separated) != set(names):
         raise RuntimeError(f"Demucs did not return the expected {len(names)} stems.")
+
+    # Encode for playback and cache the stems for later requests.
     stems = {
         name: wav_bytes(np.asarray(separated[name]).T, separator.sample_rate)
         for name in names

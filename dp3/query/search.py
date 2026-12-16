@@ -173,7 +173,8 @@ def query_descriptors(mix_bytes: bytes, stem_bytes: bytes, stem: str) -> dict[st
 def query_window_descriptors(mix_bytes: bytes, stem_bytes: bytes, stem: str,
                              start_seconds: float, duration_seconds: float = 15.0
                              ) -> dict[str, np.ndarray]:
-    """Use the same resample-then-window procedure as the saved window index."""
+    """Extract comparable descriptors for a query window and its selected stem."""
+    # Resample before slicing so both signals use the index's sample boundaries.
     mix_analysis = _analysis_audio(mix_bytes)
     stem_analysis = _analysis_audio(stem_bytes)
     first = round(start_seconds * config.ANALYSIS_SR)
@@ -186,6 +187,8 @@ def query_window_descriptors(mix_bytes: bytes, stem_bytes: bytes, stem: str,
         )
     except ValueError as exc:
         raise SearchError(f"This selection could not be analyzed: {exc}") from exc
+
+    # The shared extractor represents quiet stems with zero vectors.
     if stem not in vectors or not np.any(vectors[stem][config.TIMBRE]):
         raise SearchError(f"The {stem} stem is too quiet in this selection. Choose another window.")
     return vectors[stem]
@@ -355,7 +358,7 @@ def _song_key_text(text: str) -> str:
 
 
 class SimilarityIndex:
-    """The saved raw embeddings and their playable audio files."""
+    """Rank indexed stems and resolve their matches to playable audio."""
 
     def __init__(self, rows: pd.DataFrame, vectors: dict[str, np.ndarray], data_root: Path,
                  *,
@@ -515,8 +518,9 @@ class SimilarityIndex:
         distinct_songs: bool = False,
         query_stem_bytes: bytes | None = None,
     ) -> list[SearchResult]:
-        """Return playable matches for the selected stem type."""
+        """Score candidate descriptors and return playable matches for the selected stem."""
 
+        # Use only the descriptor types configured for this stem.
         try:
             facets = config.facets_for(stem)
         except ValueError as exc:
@@ -544,6 +548,7 @@ class SimilarityIndex:
         ):
             raise SearchError("The saved search index has invalid row numbers.")
 
+        # Scale each descriptor type using the candidate library, then score by cosine similarity.
         facet_scores = []
         scaling = {}
         for facet in facets:
@@ -560,8 +565,7 @@ class SimilarityIndex:
             score = _facet_cosines(values, requested, scaling[facet], facet)
             facet_scores.append(np.where(np.isfinite(score), score, -np.inf))
 
-        # Promote shared pitch patterns without penalizing missing or unstable
-        # estimates. A perfect pattern match closes one third of the gap to 1.
+        # Average available scores and boost shared pitch patterns when present.
         scores = np.full(len(candidates), -1.0)
         if facet_scores:
             valid_facets = np.isfinite(facet_scores)
@@ -578,6 +582,7 @@ class SimilarityIndex:
                 voiced = np.isfinite(pitch_scores) & np.isfinite(scores)
                 scores[voiced] += (1 - scores[voiced]) * pitch_scores[voiced] / 3
 
+        # Shortlist matches for alignment refinement when query audio is available.
         refine = (query_stem_bytes is not None and upload is not None
                   and upload.clip_bytes is not None and upload.clip_seconds == 15
                   and "window_duration_seconds" in candidates)

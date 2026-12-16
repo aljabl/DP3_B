@@ -482,10 +482,12 @@ def _features_search_view(stem: str, index: SimilarityIndex, query: dict[str, np
 def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
     str | None, SearchView | None, tuple[float, float] | None,
 ]:
+    """Prepare the query clip, dispatch the selected search, and return its view."""
     with st.container(key="song_panel", gap="xxsmall"):
         if not show_song_audio(upload, audio_id):
             return None, None, None
 
+        # Get playable stems before asking the user which one to search.
         clip_key = stem_cache_key(upload)
         stems = show_separation(upload, audio_id, clip_key)
         if stems is None:
@@ -509,6 +511,7 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
                               key="search_method")
             use_muq = method == "MuQ model"
             base_index, ready = None, True
+            # Each search method prepares its own window index.
             if use_muq:
                 try:
                     base_index = get_similarity_index()
@@ -527,6 +530,8 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
                     ready = False
             else:
                 base_index, ready = _prepare_short_search(audio_id)
+
+            # Keep results tied to the clip, stem, method, and current catalog.
             search_key = (clip_key, selected_stem, search_seconds, method, id(base_index), "catalog-playback")
             if st.button("⌕  Find similar", key=f"search_button_{clip_key}",
                          use_container_width=True, disabled=not ready):

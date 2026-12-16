@@ -35,10 +35,10 @@ class StemSeparator:
         (0 if the stems sum exactly to the mix).
         """
 
-        # Convert audio to model specs (sr = 44.1 kHz, stereo audio)
+        # Match the model's sample rate and channel count.
         mix = convert_audio(torch.from_numpy(audio), sr, self.sample_rate, self.model.audio_channels)
 
-        # Standardize audio (ensure it has a consistent scale). Demucs performs more reliably on audio with a consistent scale.
+        # Normalize for Demucs. A flat mix can be carried by the "other" stem.
         ref = mix.mean(0)
         scale = ref.std()
         if not torch.isfinite(scale) or scale <= 1e-8:
@@ -47,15 +47,14 @@ class StemSeparator:
             return stems, 0.0
         normalized = (mix - ref.mean()) / scale
 
-        # Run model
+        # Run Demucs on one batched mix and take its stem predictions.
         with torch.inference_mode():
             sources = apply_model(self.model, normalized[None], device=self.device, split=True, progress=False)[0] # [0] drops the batch dimension
 
-        # Undo standardization (apply scaling in reverse)
+        # Restore the original signal level.
         sources = sources.cpu() * scale + ref.mean()
 
-        # Measure reconstruction error (faithfullness)
-        # If separation is perfect, adding the stems together results in the original mix (residual = 0).
+        # Measure how closely the stems sum to the mix before limiting their output level.
         residual = ((sources.sum(0) - mix).norm() / mix.norm()).item()
 
         sources = self._prevent_clipping(sources).numpy()

@@ -56,6 +56,7 @@ def embed(audio: np.ndarray) -> np.ndarray:
 
 
 def query_vector(data: bytes, seconds: int) -> np.ndarray:
+    """Decode the query stem at the model's rate and embed it if audible."""
     audio, _ = librosa.load(BytesIO(data), sr=RATE, mono=True, duration=seconds)
     if not len(audio) or np.max(np.abs(audio)) < 1e-5:
         raise SearchError("Choose a louder stem for MuQ search.")
@@ -136,6 +137,7 @@ def _sources(index, seconds, selected_stem=None):
 
 
 def build(index: SimilarityIndex, *, seconds: int):
+    """Build or refresh the MuQ window embeddings for changed source stems."""
     path = index_path(index.data_root, seconds)
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=30)) as db:
@@ -156,6 +158,7 @@ def build(index: SimilarityIndex, *, seconds: int):
             if current == (signature,):
                 continue
             windows = _windows(source, seconds, mix=mix)
+            # Save a stem's windows and matching signature in one transaction.
             with db:
                 db.execute("DELETE FROM windows WHERE dataset=? AND track=? AND stem=?", key)
                 db.executemany("INSERT INTO windows VALUES (?,?,?,?,?)",
@@ -173,6 +176,7 @@ def count_stems(path: Path) -> int:
 
 
 def search(index: SimilarityIndex, data: bytes, stem: str, seconds: int, upload, *, limit: int = 500):
+    """Rank indexed windows for the selected stem by MuQ embedding similarity."""
     path = index_path(index.data_root, seconds)
     rows = []
     scores = []
@@ -180,6 +184,7 @@ def search(index: SimilarityIndex, data: bytes, stem: str, seconds: int, upload,
     query = None
 
     def score_batch():
+        # Dot products of the normalized embeddings give cosine scores.
         active = np.array([vector.size == query.size and np.any(vector) for vector in vectors])
         batch_scores = np.full(len(vectors), -1.0, dtype=np.float32)
         if np.any(active):
@@ -188,6 +193,7 @@ def search(index: SimilarityIndex, data: bytes, stem: str, seconds: int, upload,
         scores.extend(batch_scores)
         vectors.clear()
 
+    # Read only current same-stem windows and embed the query on its first match.
     if path.is_file():
         valid = {key: sig for key, _, _, sig in _sources(index, seconds, selected_stem=stem)}
         with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
@@ -205,6 +211,8 @@ def search(index: SimilarityIndex, data: bytes, stem: str, seconds: int, upload,
                         score_batch()
     if not rows:
         raise SearchError("No matching MuQ windows are ready for this stem.")
+
+    # Score the final batch and resolve results to one playable excerpt per song.
     candidates = pd.DataFrame(rows, columns=["dataset", "track_id", "stem",
                                              "window_start_seconds", "window_duration_seconds"])
     if vectors:

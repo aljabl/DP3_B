@@ -160,6 +160,8 @@ def _signature(mix_path: Path | None, stem_paths: dict[str, Path], seconds: int,
 
 def _extract_song(mix_path: Path | None, stem_paths: dict[str, Path],
                   extractor: FeatureExtractor, seconds: int = 15) -> list[tuple]:
+    """Slice a separated song and extract its searchable window features."""
+    # Load the mix and available stems as mono at the shared analysis rate.
     if mix_path is None or not mix_path.is_file():
         return []
     stems = {name: load_mono(path) for name, path in stem_paths.items() if path.is_file()}
@@ -183,6 +185,7 @@ def _extract_song(mix_path: Path | None, stem_paths: dict[str, Path],
             starts = [0.0]
         by_start = dict.fromkeys(starts, stems)
     output = []
+    # Analyze aligned excerpts, then pack each stem's descriptors for SQLite.
     for start, window_stems in sorted(by_start.items()):
         first = round(start * sample_rate)
         last = first + seconds * sample_rate
@@ -256,10 +259,12 @@ def build_window_index(index: SimilarityIndex, *, seconds: int = 15,
                      in connection.execute("SELECT dataset, track_id, signature FROM completed")}
         failed = set(connection.execute("SELECT dataset, track_id FROM failures"))
         legacy_stems = {}
+        # Carry forward compatible entries built with the earlier stem layout.
         if seconds == config.SEARCH_CLIP_SECONDS and not refresh_existing:
             rows = _included_rows(index, seconds, datasets)
             for (dataset, track), group in rows[rows["status"] == "ok"].groupby(["dataset", "track_id"]):
                 legacy_stems[(dataset, track)] = tuple(sorted(set(group["stem"])))
+        # Schedule new or changed tracks and retry recorded failures.
         pending = []
         for dataset, track_id, stem_names in songs:
             mix_path, stem_paths = _paths(index, dataset, track_id, stem_names)
@@ -279,9 +284,11 @@ def build_window_index(index: SimilarityIndex, *, seconds: int = 15,
             pending = pending[:limit]
 
         def save_results(iterator):
+            """Write extraction results and progress from the parent process."""
             for number, (task, result) in enumerate(zip(pending, iterator), 1):
                 dataset, track_id, signature, *_ = task
                 windows, error = result
+                # Replace a track's windows on success and record failures for retry.
                 with connection:
                     if error is None:
                         connection.execute("DELETE FROM windows WHERE dataset=? AND track_id=?",
@@ -324,6 +331,8 @@ def load_window_index(index: SimilarityIndex, stem: str, seconds: int = 15) -> S
     path = window_index_path(index.data_root, seconds)
     if not path.is_file():
         raise SearchError(f"The {seconds}-second index has no saved windows.")
+
+    # Read windows for the selected stem, including indexes created before melody was stored.
     with closing(_read_connection(path)) as connection:
         melody_column = "melody" if _has_melody_column(connection) else "NULL"
         saved = connection.execute(
@@ -335,6 +344,8 @@ def load_window_index(index: SimilarityIndex, stem: str, seconds: int = 15) -> S
              if row[0] != "user_added" or (row[0], row[1]) in index.source_paths]
     if not saved:
         raise SearchError(f"No {seconds}-second {stem} windows could be indexed.")
+
+    # Rebuild the in-memory rows and vectors while retaining catalog metadata.
     rows = pd.DataFrame([
         {"dataset": dataset, "track_id": track_id, "stem": name, "status": "ok",
          "row": number, "window_start_seconds": start_ms / 1000, "window_duration_seconds": seconds}
