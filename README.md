@@ -95,8 +95,8 @@ After the 15-second Features window index is complete, run
 `data/index/`. Add `--stem drums` to rebuild just the drum map. Rebuild the
 maps after updating the window index to refresh the gray dots. The app can
 project newly indexed matches and alignment-shifted excerpts onto an existing
-map in the meantime. MuQ and Features searches without a saved map use the
-score-based graph.
+map in the meantime. MuQ and Features searches without a usable UMAP display
+**No visualization available** alongside any ranked matches.
 
 ## Search with MuQ
 

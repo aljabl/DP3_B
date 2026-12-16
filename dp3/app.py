@@ -14,7 +14,6 @@ import streamlit as st
 
 from dp3 import config, muq_search, stem_umap
 from dp3.crop_window import format_crop_time
-from dp3.graph import CatalogMap, render_query_graph, render_umap_neighborhood
 from dp3.library import SnippetAlreadySaved, catalog_path, correct_song_artist
 from dp3.save_audio import save_and_index_upload
 from dp3.search import (SimilarityIndex, SearchResult, catalog_excerpt_seconds, catalog_window_start,
@@ -24,6 +23,7 @@ from dp3.sidebar_library import load_sidebar_library, save_sidebar_clip
 from dp3.stem_service import DATA_ROOT, load_cached_stems, load_or_separate, stem_cache_key
 from dp3.ui import EMPTY_MAP, apply_style, install_stem_pane_resizer, waveform_player_html
 from dp3.umap_player import show_umap_player
+from dp3.umap_view import CatalogMap, render_umap_neighborhood
 from dp3.window_index import (build_window_index, index_failure_count, index_progress,
                               load_window_index, window_index_path)
 from dp3.window_jobs import WindowBuild
@@ -43,7 +43,6 @@ logger = logging.getLogger(__name__)
 class SearchView:
     matches: list[SearchResult]
     neighborhood: CatalogMap | None = None
-    map_note: str | None = None
 
 
 @st.cache_resource
@@ -463,10 +462,10 @@ def _features_search_view(stem: str, index: SimilarityIndex, query: dict[str, np
         return SearchView(results, render_umap_neighborhood(stem, neighborhood, featured,
                                                            index.song_metadata))
     except FileNotFoundError:
-        return SearchView(results, map_note="Build the offline UMAP to show this stem’s neighborhood.")
+        return SearchView(results)
     except Exception:
         logger.exception("Could not render the %s UMAP neighborhood", stem)
-        return SearchView(results, map_note="UMAP could not load or place this excerpt.")
+        return SearchView(results)
 
 
 def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
@@ -524,7 +523,7 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
                     try:
                         if use_muq:
                             found = muq_search.search(
-                                base_index, stems[selected_stem], selected_stem, search_seconds, upload,
+                                base_index, stems[selected_stem], selected_stem, search_seconds, upload, limit=3,
                             )
                             searches[search_key] = SearchView(found)
                         else:
@@ -534,7 +533,7 @@ def show_song_panel(upload: UploadedAudio, audio_id: str) -> tuple[
                             )
                             index = get_window_index(selected_stem, base_index, search_seconds)
                             found = index.search(
-                                selected_stem, query, upload=upload, limit=500,
+                                selected_stem, query, upload=upload, limit=3,
                                 distinct_songs=True,
                                 query_stem_bytes=stems[selected_stem],
                             )
@@ -637,18 +636,16 @@ def show_results_panel(
         results = view.matches
         if not results:
             st.warning("No playable matches were found in the saved index.")
+            st.html(EMPTY_MAP)
             return
-        graph_column, matches_column = st.columns([4.4, 1.7], gap="small")
-        with graph_column:
-            if view.map_note:
-                st.caption(view.map_note)
+        map_column, matches_column = st.columns([4.4, 1.7], gap="small")
+        with map_column:
             if view.neighborhood:
                 show_umap_player(view.neighborhood,
                                  lambda dataset, track, start: _catalog_stem_excerpt(
                                      selected_stem, dataset, track, start))
             else:
-                st.html(render_query_graph(upload.display_title, upload.display_artist,
-                                           selected_stem, results))
+                st.html(EMPTY_MAP)
         with matches_column:
             with st.container(key="top_matches_panel"):
                 st.html('<h3 class="top-matches-heading">Top 3 matches</h3>')

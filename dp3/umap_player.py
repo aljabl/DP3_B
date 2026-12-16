@@ -5,8 +5,8 @@ from hashlib import sha256
 
 import streamlit as st
 
-from .graph import CatalogMap
 from .ui import audio_media_url
+from .umap_view import CatalogMap
 
 
 _PLAYER = st.components.v2.component(

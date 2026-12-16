@@ -10,8 +10,8 @@ import numpy as np
 import soundfile as sf
 
 from dp3 import config, stem_umap
-from dp3.graph import render_umap_neighborhood
 from dp3.search import SearchResult, _facet_cosines, _facet_scaling
+from dp3.umap_view import render_umap_neighborhood
 
 
 class StemUmapTests(unittest.TestCase):

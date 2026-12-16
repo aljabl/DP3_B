@@ -71,74 +71,22 @@ STYLE = """
     display: flex; align-items: center; justify-content: center; flex-direction: column;
     text-align: center; padding: 2rem; box-sizing: border-box;
   }
-  .map-placeholder h3 { font-size: 1.35rem; margin: 1.3rem 0 .7rem; color: #eff0f4; }
-  .map-placeholder p { max-width: 27rem; color: #c6b3c5; font-size: 1rem; line-height: 1.35; }
-  .orbit { position: relative; width: 8rem; height: 8rem; }
-  .orbit::before, .orbit::after, .orbit span {
-    content: ""; position: absolute; border-radius: 50%; inset: .2rem;
-  }
-  .orbit::before { border: 2px dashed #4d334d; }
-  .orbit::after { inset: 1.45rem; border: 2px dashed #4d334d; }
-  .orbit span { inset: 2.8rem; border: 2px solid #f461af; }
-  .similarity-graph {
+  .map-placeholder p { margin: 0; color: #c6b3c5; font-size: 1rem; }
+  .umap-graph {
     margin: 0; padding: .8rem .5rem 1rem;
     border: 1px solid #4d334d; border-radius: 1.2rem; background: #1c1420;
-    min-height: calc(100dvh - 11rem); box-sizing: border-box;
+    box-sizing: border-box;
     display: flex; flex-direction: column; justify-content: center;
     overflow-x: auto;
   }
-  .graph-heading {
+  .umap-heading {
     color: #f6edf4; font-size: 1rem; font-weight: 750;
     padding: .1rem .9rem .5rem;
   }
-  .graph-canvas {
-    position: relative; width: 100%; min-width: 580px; max-width: 900px;
-    aspect-ratio: 1; margin: auto;
-  }
-  .graph-edge {
-    position: absolute; z-index: 1; height: 1px;
-    background: #956c9180; transform-origin: left center;
-  }
-  .graph-node {
-    position: absolute; z-index: 2; transform: translate(-50%, -50%);
-    display: flex; align-items: center; justify-content: center;
-    border-radius: 50%; box-sizing: border-box; padding: 0;
-  }
-  .graph-query-node {
-    width: 8%; height: 8%; flex-direction: column;
-    background: #f461af; border: 3px solid #ffb1d6; color: #1a1119;
-  }
-  .graph-match-node {
-    width: 1.4%; height: 1.4%; background: #d96ca8;
-    border: 1px solid #ffd2e7; color: #1a1119;
-    cursor: pointer; font-size: 0;
-  }
-  .graph-featured-node {
-    width: 3.2%; height: 3.2%; background: #f461af;
-    border: 2px solid #fff0f8; font-size: 12px; font-weight: 800;
-  }
-  .graph-dense .graph-match-node:not(.graph-featured-node) {
-    width: .35%; height: .35%; border: 0; background: #ff9bd0;
-  }
-  .graph-match-node:hover, .graph-match-node:focus-visible {
-    z-index: 5; background: #fff0f8; outline: 2px solid #f461af;
-    outline-offset: 2px;
-  }
-  .graph-match-node:hover::after, .graph-match-node:focus-visible::after {
-    content: attr(data-detail); position: absolute; top: calc(100% + 8px);
-    left: 50%; transform: translateX(-50%); width: 210px;
-    padding: .45rem .6rem; border: 1px solid #a66b99;
-    border-radius: .5rem; background: #251827; color: #f6edf4;
-    box-shadow: 0 6px 18px #0008; font-size: 12px; font-weight: 500;
-    line-height: 1.35; text-align: left; white-space: normal;
-  }
-  .graph-query-mark { font-size: 24px; line-height: 1; }
-  .graph-query-label { font-size: 10px; font-weight: 800; letter-spacing: .1em; }
-  .similarity-graph figcaption {
+  .umap-graph figcaption {
     color: #c6b3c5; font-size: .78rem; text-align: center;
     margin-top: .5rem; padding: 0 .6rem;
   }
-  .umap-graph { min-height: 0; }
   .umap-canvas {
     position: relative; width: 100%; max-width: 680px; aspect-ratio: 1;
     container-type: inline-size; margin: auto; overflow: hidden;
@@ -388,9 +336,7 @@ STYLE = """
 
 EMPTY_MAP = """
 <div class="map-placeholder">
-  <div class="orbit" aria-hidden="true"><span></span></div>
-  <h3>Select a stem, then run a search</h3>
-  <p>Sounds similar to your chosen stem will appear here as a graph.</p>
+  <p>No visualization available</p>
 </div>
 """
 
