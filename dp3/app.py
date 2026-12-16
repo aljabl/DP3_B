@@ -12,28 +12,39 @@ import sqlite3
 import numpy as np
 import streamlit as st
 
-from dp3 import config, muq_search, stem_umap
-from dp3.crop_window import format_crop_time
-from dp3.library import SnippetAlreadySaved, catalog_path, correct_song_artist
-from dp3.save_audio import save_and_index_upload
-from dp3.search import (SimilarityIndex, SearchResult, catalog_excerpt_seconds, catalog_window_start,
-                        excerpt_file_bytes,
-                        query_window_descriptors)
-from dp3.sidebar_library import load_sidebar_library, save_sidebar_clip
-from dp3.stem_service import DATA_ROOT, load_cached_stems, load_or_separate, stem_cache_key
-from dp3.ui import EMPTY_MAP, apply_style, install_stem_pane_resizer, waveform_player_html
-from dp3.umap_player import show_umap_player
-from dp3.umap_view import CatalogMap, render_umap_neighborhood
-from dp3.window_index import (build_window_index, index_failure_count, index_progress,
-                              load_window_index, window_index_path)
-from dp3.window_jobs import WindowBuild
-from dp3.upload import (
+from dp3 import config
+from dp3.audio.upload import (
     AudioUploadError,
     UploadedAudio,
     inspect_audio,
     normalize_title_artist,
     prepare_search_clip,
 )
+from dp3.library.catalog import SnippetAlreadySaved, catalog_path, correct_song_artist
+from dp3.library.save_audio import save_and_index_upload
+from dp3.library.sidebar_library import load_sidebar_library, save_sidebar_clip
+from dp3.library.stem_service import DATA_ROOT, load_cached_stems, load_or_separate, stem_cache_key
+from dp3.library.window_index import (
+    build_window_index,
+    index_failure_count,
+    index_progress,
+    load_window_index,
+    window_index_path,
+)
+from dp3.library.window_jobs import WindowBuild
+from dp3.query import muq_search, stem_umap
+from dp3.query.search import (
+    SearchResult,
+    SimilarityIndex,
+    catalog_excerpt_seconds,
+    catalog_window_start,
+    excerpt_file_bytes,
+    query_window_descriptors,
+)
+from dp3.ui.crop_window import format_crop_time
+from dp3.ui.umap_player import show_umap_player
+from dp3.ui.umap_view import CatalogMap, render_umap_neighborhood
+from dp3.ui.widgets import EMPTY_MAP, apply_style, install_stem_pane_resizer, waveform_player_html
 
 
 logger = logging.getLogger(__name__)
@@ -48,7 +59,7 @@ class SearchView:
 @st.cache_resource
 def get_separator():
     """Load Demucs only when an uncached clip needs separation."""
-    from dp3.separation import StemSeparator
+    from dp3.audio.separation import StemSeparator
 
     return StemSeparator()
 
@@ -668,7 +679,7 @@ def show_workspace(audio_id: str) -> None:
 
 def main() -> None:
     if st.query_params.get("view") == "listening-test":
-        from dp3.listening_ui import show_listening_test
+        from dp3.evaluation.listening_ui import show_listening_test
 
         st.set_page_config(page_title="Listening test", layout="centered")
         show_listening_test()

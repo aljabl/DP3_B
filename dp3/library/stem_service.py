@@ -11,13 +11,13 @@ from typing import Callable
 import numpy as np
 import soundfile as sf
 
-from . import config
-from .library import catalog_snippets, retired_snippet_ids
-from .upload import (CLIP_SECONDS, CLIP_TOLERANCE_SECONDS, UploadedAudio,
+from dp3 import config
+from .catalog import catalog_snippets, retired_snippet_ids
+from dp3.audio.upload import (CLIP_SECONDS, CLIP_TOLERANCE_SECONDS, UploadedAudio,
                      saved_audio_path, source_matches_file, wav_bytes)
 
 
-DATA_ROOT = Path(__file__).resolve().parents[1] / config.DATA
+DATA_ROOT = Path(__file__).resolve().parents[2] / config.DATA
 
 
 def stem_cache_key(upload: UploadedAudio) -> str:

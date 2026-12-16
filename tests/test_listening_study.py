@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 import soundfile as sf
 
-from dp3 import listening_study as study
+from dp3.evaluation import listening_study as study
 
 
 class ListeningStudyTests(unittest.TestCase):

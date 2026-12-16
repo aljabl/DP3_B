@@ -6,7 +6,7 @@ from demucs.apply import apply_model
 from demucs.audio import convert_audio
 from demucs.pretrained import get_model
 
-from . import config
+from dp3 import config
 
 class StemSeparator:
     """Separate audio into four stems with pretrained Demucs."""

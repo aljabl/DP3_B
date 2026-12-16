@@ -11,7 +11,7 @@ import librosa
 import numpy as np
 from scipy.fft import dctn
 
-from . import config
+from dp3 import config
 
 
 METER_CANDIDATES = (2, 3, 4, 6)

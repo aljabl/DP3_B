@@ -10,7 +10,7 @@ import av
 import numpy as np
 import soundfile as sf
 
-from .config import SEARCH_CLIP_SECONDS
+from dp3.config import SEARCH_CLIP_SECONDS
 
 CLIP_SECONDS = 30
 CLIP_TOLERANCE_SECONDS = 0.1  # Account for encoder padding in 30-second previews.

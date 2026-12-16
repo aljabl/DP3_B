@@ -6,7 +6,7 @@ import librosa
 import numpy as np
 from scipy.ndimage import median_filter
 
-from . import config
+from dp3 import config
 
 
 class MelodyExtractor:

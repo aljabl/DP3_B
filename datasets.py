@@ -13,10 +13,10 @@ from collections import namedtuple
 import pandas as pd
 
 from dp3 import config
-from dp3.cache import RunLog
-from dp3.catalog_sources import full_song_paths
-from dp3.library import catalog_snippets
-from dp3.migrate_library import migrate_library
+from dp3.library.cache import RunLog
+from dp3.library.catalog_sources import full_song_paths
+from dp3.library.catalog import catalog_snippets
+from dp3.maintenance.migrate_library import migrate_library
 
 Track = namedtuple("Track", ["file_id", "path", "label"])
 LibraryTrack = namedtuple("LibraryTrack", [*Track._fields, "clip_seconds"])

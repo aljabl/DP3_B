@@ -13,9 +13,9 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
-from . import config
-from .features import FeatureExtractor, load_mono
-from .search import SearchError, SimilarityIndex
+from dp3 import config
+from dp3.audio.features import FeatureExtractor, load_mono
+from dp3.query.search import SearchError, SimilarityIndex
 
 
 WINDOW_STEPS = {15: 5, 30: 15}

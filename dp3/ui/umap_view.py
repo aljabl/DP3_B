@@ -7,8 +7,8 @@ from math import atan2, cos, degrees, hypot, sin
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .search import SearchResult
-    from .stem_umap import Neighborhood
+    from dp3.query.search import SearchResult
+    from dp3.query.stem_umap import Neighborhood
 
 
 def _time_label(seconds: float) -> str:

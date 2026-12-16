@@ -5,7 +5,7 @@ from hashlib import sha256
 
 import streamlit as st
 
-from .ui import audio_media_url
+from .widgets import audio_media_url
 from .umap_view import CatalogMap
 
 

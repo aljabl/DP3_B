@@ -15,10 +15,10 @@ import soundfile as sf
 from streamlit.testing.v1 import AppTest
 
 from dp3 import config
-from dp3.catalog_sources import full_song_paths
-from dp3.search import SearchError, SimilarityIndex, excerpt_file_bytes
-from dp3.window_index import _extract_song, build_window_index, index_progress, load_window_index, window_starts
-from dp3.window_jobs import WindowBuild
+from dp3.library.catalog_sources import full_song_paths
+from dp3.query.search import SearchError, SimilarityIndex, excerpt_file_bytes
+from dp3.library.window_index import _extract_song, build_window_index, index_progress, load_window_index, window_starts
+from dp3.library.window_jobs import WindowBuild
 
 
 def _wav(amplitude: float, seconds: float = 30) -> bytes:
@@ -41,7 +41,7 @@ class WindowIndexTests(unittest.TestCase):
             else:
                 finished.set()
 
-        with patch("dp3.window_jobs.build_window_index", side_effect=build):
+        with patch("dp3.library.window_jobs.build_window_index", side_effect=build):
             worker = WindowBuild(15)
             worker.request(first)
             try:
@@ -117,9 +117,9 @@ class WindowIndexTests(unittest.TestCase):
                 self.assertTrue(all(len(window) == 15 * rate for window in stem_windows.values()))
                 return dict.fromkeys(stem_windows, features)
 
-            with (patch("dp3.window_index.load_mono", side_effect=audio.__getitem__),
-                  patch("dp3.features.FeatureExtractor.analyze_search_window", side_effect=analyze)):
-                from dp3.features import FeatureExtractor
+            with (patch("dp3.library.window_index.load_mono", side_effect=audio.__getitem__),
+                  patch("dp3.audio.features.FeatureExtractor.analyze_search_window", side_effect=analyze)):
+                from dp3.audio.features import FeatureExtractor
 
                 windows = _extract_song(mix, {"bass": bass, "drums": drums, "vocals": vocals},
                                         FeatureExtractor(), 15)
@@ -146,7 +146,7 @@ class WindowIndexTests(unittest.TestCase):
                 sf.write(stem, np.full(8000 * duration, .1), 8000)
             index = SimilarityIndex(pd.DataFrame(columns=["dataset", "track_id", "stem", "status"]),
                                     {}, root)
-            with patch("dp3.features.FeatureExtractor.track_beats", side_effect=ValueError("No beat grid")):
+            with patch("dp3.audio.features.FeatureExtractor.track_beats", side_effect=ValueError("No beat grid")):
                 self.assertEqual(build_window_index(index), (3, 3))
             indexed = load_window_index(index, "drums")
             self.assertEqual(len(indexed.rows), 6)
@@ -188,7 +188,7 @@ class WindowIndexTests(unittest.TestCase):
                          np.asarray(vector, dtype="<f4").tobytes(), melody.tobytes())
                         for start, vector in enumerate(values)]
 
-            with patch("dp3.window_index._extract_song", side_effect=fake_extract) as extract:
+            with patch("dp3.library.window_index._extract_song", side_effect=fake_extract) as extract:
                 self.assertEqual(build_window_index(base), (2, 2))
                 self.assertEqual(extract.call_count, 2)
                 self.assertEqual(build_window_index(base), (2, 2))
@@ -214,7 +214,7 @@ class WindowIndexTests(unittest.TestCase):
             self.assertEqual(index_progress(base), (0, 2))
             with self.assertRaisesRegex(SearchError, "incomplete"):
                 load_window_index(base, "other")
-            with patch("dp3.window_index._extract_song", side_effect=fake_extract):
+            with patch("dp3.library.window_index._extract_song", side_effect=fake_extract):
                 self.assertEqual(build_window_index(base, limit=1), (1, 2))
                 self.assertEqual(index_progress(base), (1, 2))
                 with self.assertRaisesRegex(SearchError, "incomplete"):
@@ -248,7 +248,7 @@ class WindowIndexTests(unittest.TestCase):
                     rows.append(("vocals", round(start * 1000), vector, vector, None))
                 return rows
 
-            with patch("dp3.window_index._extract_song", side_effect=extract) as mocked:
+            with patch("dp3.library.window_index._extract_song", side_effect=extract) as mocked:
                 self.assertEqual(build_window_index(index, seconds=30, limit=1), (1, 2))
                 self.assertEqual(index_progress(index, 30), (1, 2))
                 self.assertEqual(build_window_index(index, seconds=30), (2, 2))
@@ -275,7 +275,7 @@ class WindowIndexTests(unittest.TestCase):
             script = f"""
 from pathlib import Path
 from dp3.app import show_result_card
-from dp3.search import SearchResult
+from dp3.query.search import SearchResult
 path = Path({str(path)!r})
 short = Path({str(short)!r})
 padded = Path({str(padded)!r})

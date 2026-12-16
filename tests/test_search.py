@@ -11,8 +11,8 @@ import pandas as pd
 import soundfile as sf
 
 from dp3 import config
-from dp3.search import SearchError, SearchResult, SimilarityIndex, _refine_window_results
-from dp3.upload import inspect_audio, whole_clip_audio
+from dp3.query.search import SearchError, SearchResult, SimilarityIndex, _refine_window_results
+from dp3.audio.upload import inspect_audio, whole_clip_audio
 
 
 SAMPLE_RATE = 8000
@@ -51,7 +51,7 @@ class SearchTests(unittest.TestCase):
                                     match_start_seconds=0.0, match_duration_seconds=15.0)]
             query = {facet: np.ones(2, np.float32) for facet in ("rhythm", "timbre")}
             scaling = {facet: (np.zeros(2), np.ones(2)) for facet in query}
-            with patch("dp3.search.FeatureExtractor.analyze_search_window",
+            with patch("dp3.query.search.FeatureExtractor.analyze_search_window",
                        return_value={"other": query}) as extract:
                 _refine_window_results(results, query_mix.getvalue(), query_stem.getvalue(),
                                        query, scaling, compare_melody=False)
@@ -94,7 +94,7 @@ class SearchTests(unittest.TestCase):
 
             baseline = index.search("other", query, upload=upload, limit=2)
             self.assertEqual([result.track_id for result in baseline], ["Unrelated", "Overlap"])
-            with patch("dp3.search.FeatureExtractor.analyze_search_window") as analyze:
+            with patch("dp3.query.search.FeatureExtractor.analyze_search_window") as analyze:
                 results = index.search("other", query, upload=upload, limit=2,
                                        query_stem_bytes=query_stem.getvalue())
                 analyze.assert_not_called()

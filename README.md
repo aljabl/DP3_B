@@ -37,7 +37,7 @@ The search index reads those descriptors so the clip can appear in later searche
 If separation or feature extraction fails, the save is cancelled. Existing
 filenames are never overwritten.
 The app imports older saved clips on the next disk save. To migrate them
-directly, run `python3 -m dp3.migrate_library` from this directory.
+directly, run `python3 -m dp3.maintenance.migrate_library` from this directory.
 Run `python3 build.py --dataset user_added --stage all` to repair missing
 library stems, refresh features, and update the existing 15-second window index.
 Use `--stage separate` to rebuild stems alone.
@@ -59,7 +59,7 @@ seconds in `dp3/config.py` hides playback for that result.
 
 The app starts or resumes the Features window index in the background when a
 clip's stems are ready. You can also run
-`python3 -m dp3.window_index --seconds 15` to build or refresh it offline.
+`python3 -m dp3.library.window_index --seconds 15` to build or refresh it offline.
 After changing the feature extractors, update the window index so query and
 candidate features use the same procedure. The index reuses the saved stems.
 For tracks in `data/audio/other/full_songs`, first run
@@ -91,7 +91,7 @@ songs.
 ### Build and refresh the UMAPs
 
 After the 15-second Features window index is complete, run
-`python3 -m dp3.stem_umap` to fit the four maps offline and save them under
+`python3 -m dp3.query.stem_umap` to fit the four maps offline and save them under
 `data/index/`. Add `--stem drums` to rebuild just the drum map. Rebuild the
 maps after updating the window index to refresh the gray dots. The app can
 project newly indexed matches and alignment-shifted excerpts onto an existing
@@ -113,7 +113,7 @@ over time and compares normalized vectors by cosine similarity.
 
 Selecting MuQ starts or resumes 15-second indexing in
 the background. Click **Find similar** again to include newly indexed stems.
-Run `python -m dp3.muq_search` to prepare the 15-second index offline. The
+Run `python -m dp3.query.muq_search` to prepare the 15-second index offline. The
 database in `data/index/muq_15.sqlite3` reuses completed stems and refreshes
 changed files. MuQ has yet to be evaluated against the feature search.
 
@@ -254,9 +254,15 @@ alignment.
 
 ### 3.5 Pipeline Infrastructure
 
-`build.py` handles dataset preparation, separation, descriptor extraction,
-and assembly of the main index. `dp3.window_index` builds resumable 15-second window indexes using the separated stems. The catalog persists
-user-added songs and their saved clips across restarts.
+`build.py` runs the offline library pipeline in `dp3/library/build_pipeline.py`.
+The separation stage saves stems, and the windows stage passes those stems to
+`dp3/library/window_index.py` to slice windows, extract descriptors, and write
+the resumable 15-second index. Both stages use the audio code in `dp3/audio/`.
+The library catalog also persists user-added songs and saved clips across restarts.
+
+Features and MuQ search live in `dp3/query/`. Features compares descriptors
+for the selected stem and can project the matches onto the UMAP view. MuQ
+search uses a separate index of embeddings.
 
 ### 3.6 Evaluation
 

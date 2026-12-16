@@ -3,7 +3,7 @@
 from hashlib import sha256
 from pathlib import Path
 
-from .upload import AUDIO_SUFFIXES
+from dp3.audio.upload import AUDIO_SUFFIXES
 
 
 def full_song_paths(data_root: Path) -> dict[str, Path]:

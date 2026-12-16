@@ -10,15 +10,9 @@ from uuid import uuid4
 import numpy as np
 import soundfile as sf
 
-from . import config
-from .features import FeatureExtractor, to_analysis
-from .library import (INVALID_TITLE_CHARS, SnippetAlreadySaved, audio_destination, audio_moves,
-                      claim_song, ensure_length_dirs, filename_for_title, find_duplicate_audio,
-                      find_song, library_writer,
-                      record_snippet)
-from .migrate_library import migrate_library
-from .stem_service import DATA_ROOT, load_or_separate, stem_cache_key
-from .upload import (
+from dp3 import config
+from dp3.audio.features import FeatureExtractor, to_analysis
+from dp3.audio.upload import (
     CLIP_SECONDS,
     CLIP_TOLERANCE_SECONDS,
     ALAC_SUFFIXES,
@@ -29,9 +23,24 @@ from .upload import (
     normalize_title_artist,
     whole_clip_audio,
 )
+from dp3.maintenance.migrate_library import migrate_library
+from .catalog import (
+    INVALID_TITLE_CHARS,
+    SnippetAlreadySaved,
+    audio_destination,
+    audio_moves,
+    claim_song,
+    ensure_length_dirs,
+    filename_for_title,
+    find_duplicate_audio,
+    find_song,
+    library_writer,
+    record_snippet,
+)
+from .stem_service import DATA_ROOT, load_or_separate, stem_cache_key
 
 
-USER_ADDED_DIR = Path(__file__).resolve().parents[1] / config.audio_dir("user_added")
+USER_ADDED_DIR = Path(__file__).resolve().parents[2] / config.audio_dir("user_added")
 
 
 def _saved_audio(

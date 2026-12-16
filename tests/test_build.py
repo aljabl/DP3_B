@@ -11,11 +11,11 @@ import numpy as np
 import pandas as pd
 import soundfile as sf
 
-import build
+from dp3.library import build_pipeline
 from datasets import get_tracks
 from dp3 import config
-from dp3.cache import FeatureCache
-from dp3.search import SimilarityIndex
+from dp3.library.cache import FeatureCache
+from dp3.query.search import SimilarityIndex
 
 
 class BuildTests(unittest.TestCase):
@@ -57,18 +57,18 @@ class BuildTests(unittest.TestCase):
                 track, = get_tracks("user_added")
                 self.assertEqual(track.file_id, track_id)
                 self.assertEqual(track.path.parents[2].name, "Saved Song")
-                with patch.object(build, "StemSeparator", return_value=separator) as factory:
-                    self.assertEqual(build.stage_separate([track], "user_added"), 0)
-                    self.assertEqual(build.stage_separate([track], "user_added"), 0)
+                with patch.object(build_pipeline, "StemSeparator", return_value=separator) as factory:
+                    self.assertEqual(build_pipeline.stage_separate([track], "user_added"), 0)
+                    self.assertEqual(build_pipeline.stage_separate([track], "user_added"), 0)
                     factory.assert_called_once_with()
-                with patch.object(build, "FeatureExtractor", return_value=extractor):
-                    self.assertEqual(build.stage_extract([track], "user_added"), 0)
-                    self.assertEqual(build.stage_extract([track], "user_added"), 0)
+                with patch.object(build_pipeline, "FeatureExtractor", return_value=extractor):
+                    self.assertEqual(build_pipeline.stage_extract([track], "user_added"), 0)
+                    self.assertEqual(build_pipeline.stage_extract([track], "user_added"), 0)
                 extractor.analyze.assert_called_once()
                 self.assertEqual(original_stem.read_bytes(), drum_bytes)
                 self.assertEqual({path.stem for path in stem_dir.glob("*.flac")}, set(names))
 
-                build.stage_table()
+                build_pipeline.stage_table()
                 # Older metadata can still reference a stem we no longer load.
                 meta_path = feature_dir / "meta.json"
                 meta = json.loads(meta_path.read_text())
@@ -95,7 +95,7 @@ class BuildTests(unittest.TestCase):
             stem.write_bytes(b"invalid audio")
 
             with patch.object(config, "DATA", root), patch.object(config, "INDEX_DIR", root / "index"):
-                build.stage_table()
+                build_pipeline.stage_table()
 
             self.assertTrue((root / "index" / "embeddings_index.csv").is_file())
             self.assertTrue((root / "index" / "embeddings.npz").is_file())
@@ -116,9 +116,9 @@ class BuildTests(unittest.TestCase):
             pattern = np.zeros(config.MELODY_DIM, dtype=np.float32)
             pattern[0] = 42
             extractor = SimpleNamespace(extract=lambda _: pattern)
-            with patch.object(build, "load_mono", return_value=np.zeros(1)) as load:
-                build.backfill_upload_melody(folder.parent, root / "stems" / "user_added", extractor)
-                build.backfill_upload_melody(folder.parent, root / "stems" / "user_added", extractor)
+            with patch.object(build_pipeline, "load_mono", return_value=np.zeros(1)) as load:
+                build_pipeline.backfill_upload_melody(folder.parent, root / "stems" / "user_added", extractor)
+                build_pipeline.backfill_upload_melody(folder.parent, root / "stems" / "user_added", extractor)
             load.assert_called_once_with(root / "stems" / "user_added" / "saved-song" / "bass.flac")
             with np.load(path) as upgraded:
                 np.testing.assert_array_equal(upgraded["timbre"], timbre)
@@ -160,9 +160,9 @@ class BuildTests(unittest.TestCase):
                     }
 
             with patch.object(config, "DATA", root), patch.object(config, "INDEX_DIR", root / "index"), \
-                    patch.object(build, "FeatureExtractor", StubExtractor), \
-                    patch.object(build, "load_mono", return_value=np.zeros(1)):
-                build.stage_table()
+                    patch.object(build_pipeline, "FeatureExtractor", StubExtractor), \
+                    patch.object(build_pipeline, "load_mono", return_value=np.zeros(1)):
+                build_pipeline.stage_table()
                 self.assertEqual(FeatureCache(root / "features" / "previews").missing_facets("song/part"), {})
                 table = pd.read_csv(root / "index" / "embeddings_index.csv")
                 with np.load(root / "index" / "embeddings.npz") as saved:
@@ -186,7 +186,7 @@ class BuildTests(unittest.TestCase):
             root = Path(tmp)
             (root / "features" / "previews").mkdir(parents=True)
             with patch.object(config, "DATA", root), patch.object(config, "INDEX_DIR", root / "index"):
-                build.stage_table()
+                build_pipeline.stage_table()
             with np.load(root / "index" / "embeddings.npz") as saved:
                 self.assertEqual(saved["timbre"].shape, (0, config.TIMBRE_DIM))
                 self.assertEqual(saved["rhythm"].shape, (0, config.RHYTHM_DIM))

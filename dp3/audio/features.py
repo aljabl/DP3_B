@@ -3,7 +3,7 @@
 import librosa
 import numpy as np
 
-from . import config
+from dp3 import config
 from .melody import MelodyExtractor
 from .rhythm import RhythmExtractor
 

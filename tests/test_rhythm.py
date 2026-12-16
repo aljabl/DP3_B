@@ -5,8 +5,8 @@ import unittest
 import numpy as np
 
 from dp3 import config
-from dp3.features import FeatureExtractor
-from dp3.rhythm import GROOVE_END, PERIODICITY_END, RhythmExtractor
+from dp3.audio.features import FeatureExtractor
+from dp3.audio.rhythm import GROOVE_END, PERIODICITY_END, RhythmExtractor
 
 
 class RhythmTests(unittest.TestCase):

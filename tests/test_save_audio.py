@@ -12,14 +12,14 @@ import pandas as pd
 import soundfile as sf
 
 from dp3 import config
-from dp3.library import (SnippetAlreadySaved, catalog_snippets, claim_song, correct_song_artist, library_writer,
+from dp3.library.catalog import (SnippetAlreadySaved, catalog_snippets, claim_song, correct_song_artist, library_writer,
                          record_snippet, retired_snippet_ids)
-from dp3.migrate_library import migrate_library
-from dp3.save_audio import USER_ADDED_DIR, save_and_index_upload, save_uploaded_audio
-from dp3.search import SearchError, SimilarityIndex
-from dp3.stem_service import load_or_separate
-from dp3.upload import AudioUploadError, crop_audio, inspect_audio, whole_clip_audio
-from dp3.window_index import build_window_index, load_window_index
+from dp3.maintenance.migrate_library import migrate_library
+from dp3.library.save_audio import USER_ADDED_DIR, save_and_index_upload, save_uploaded_audio
+from dp3.query.search import SearchError, SimilarityIndex
+from dp3.library.stem_service import load_or_separate
+from dp3.audio.upload import AudioUploadError, crop_audio, inspect_audio, whole_clip_audio
+from dp3.library.window_index import build_window_index, load_window_index
 
 
 SAMPLE_RATE = 8000
@@ -216,7 +216,7 @@ class SaveAudioTests(unittest.TestCase):
             with self.assertRaisesRegex(SearchError, "No indexed vocals stems"):
                 index.search("vocals", query)
 
-            with patch("dp3.window_index.FeatureExtractor") as window_extractor:
+            with patch("dp3.library.window_index.FeatureExtractor") as window_extractor:
                 window_extractor.return_value.analyze_search_window.side_effect = (
                     lambda mix, stems: {"vocals": {
                         facet: vector * (1 if mix.mean() < 0.48 else 2)

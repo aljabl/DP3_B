@@ -12,8 +12,8 @@ import unicodedata
 from urllib.parse import quote
 from uuid import uuid4
 
-from .config import STEM_NAMES
-from .upload import bytes_match_file, normalize_artist
+from dp3.config import STEM_NAMES
+from dp3.audio.upload import bytes_match_file, normalize_artist
 
 
 INVALID_TITLE_CHARS = frozenset('<>:"/\\|?*')

@@ -12,9 +12,9 @@ import numpy as np
 import pandas as pd
 import soundfile as sf
 
-from . import config
+from dp3 import config
 from .search import SearchError, SimilarityIndex
-from .window_index import _paths, _songs, window_starts
+from dp3.library.window_index import _paths, _songs, window_starts
 
 DATASETS = {"fma", "harmonix", "previews", "user_added", "other"}
 MODEL = "OpenMuQ/MuQ-large-msd-iter"

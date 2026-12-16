@@ -10,8 +10,8 @@ import numpy as np
 import pandas as pd
 import soundfile as sf
 
-from dp3 import muq_search
-from dp3.search import SearchError, SimilarityIndex
+from dp3.query import muq_search
+from dp3.query.search import SearchError, SimilarityIndex
 
 
 class MuQTests(unittest.TestCase):

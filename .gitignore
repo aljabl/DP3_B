@@ -3,3 +3,4 @@ __pycache__/
 data/
 /papers/
 /previews.py
+/output/

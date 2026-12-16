@@ -6,10 +6,10 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
-from . import config
-from .library import (_read_songs, audio_destination, audio_moves, claim_song, find_song,
+from dp3 import config
+from dp3.library.catalog import (_read_songs, audio_destination, audio_moves, claim_song, find_song,
                       library_writer, record_snippet, relocate_snippet, remove_old_audio)
-from .upload import (AUDIO_SUFFIXES, CLIP_SECONDS, CLIP_TOLERANCE_SECONDS,
+from dp3.audio.upload import (AUDIO_SUFFIXES, CLIP_SECONDS, CLIP_TOLERANCE_SECONDS,
                      inspect_audio, normalize_artist, saved_audio_path, song_identity)
 
 

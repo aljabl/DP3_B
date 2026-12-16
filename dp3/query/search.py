@@ -1,4 +1,4 @@
-"""Search indexed stems with the descriptors from :mod:`dp3.features`."""
+"""Search indexed stems with the descriptors from :mod:`dp3.audio.features`."""
 
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -14,16 +14,24 @@ import pandas as pd
 from scipy.signal import correlate
 import soundfile as sf
 
-from .catalog_sources import full_song_paths
-from .features import FeatureExtractor, to_analysis
-from .library import catalog_snippets, retired_snippet_ids
-from .stem_service import DATA_ROOT
-from .upload import (CLIP_SECONDS, CLIP_TOLERANCE_SECONDS, UploadedAudio,
-                     bytes_match_file, saved_audio_path, song_identity, song_tags_from_media,
-                     source_matches_file, wav_bytes)
-from . import config
-from .melody import melody_scores
-from .rhythm import RHYTHM_BLOCKS, RhythmExtractor
+from dp3 import config
+from dp3.audio.features import FeatureExtractor, to_analysis
+from dp3.audio.melody import melody_scores
+from dp3.audio.rhythm import RHYTHM_BLOCKS, RhythmExtractor
+from dp3.audio.upload import (
+    CLIP_SECONDS,
+    CLIP_TOLERANCE_SECONDS,
+    UploadedAudio,
+    bytes_match_file,
+    saved_audio_path,
+    song_identity,
+    song_tags_from_media,
+    source_matches_file,
+    wav_bytes,
+)
+from dp3.library.catalog import catalog_snippets, retired_snippet_ids
+from dp3.library.catalog_sources import full_song_paths
+from dp3.library.stem_service import DATA_ROOT
 
 
 ALIGNMENT_SHORTLIST = 12

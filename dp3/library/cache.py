@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from . import config
+from dp3 import config
 
 
 class Cache:

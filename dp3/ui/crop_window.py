@@ -8,7 +8,7 @@ import numpy as np
 import soundfile as sf
 import streamlit as st
 
-from .upload import ALAC_SUFFIXES, CLIP_SECONDS, UploadedAudio
+from dp3.audio.upload import ALAC_SUFFIXES, CLIP_SECONDS, UploadedAudio
 
 
 def waveform_peaks(upload: UploadedAudio, bars: int = 96) -> list[float]:

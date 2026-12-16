@@ -2,7 +2,7 @@
 
 from threading import Lock, Thread
 
-from .search import SimilarityIndex
+from dp3.query.search import SimilarityIndex
 from .window_index import build_window_index
 
 

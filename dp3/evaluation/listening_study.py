@@ -17,11 +17,11 @@ import pandas as pd
 import soundfile as sf
 
 from dp3 import config
-from dp3.features import FeatureExtractor, load_mono, pool
-from dp3.search import SimilarityIndex
-from dp3.stem_service import DATA_ROOT
-from dp3.upload import song_identity, song_tags_from_media, wav_bytes
-from dp3.window_index import _read_connection, window_index_path
+from dp3.audio.features import FeatureExtractor, load_mono, pool
+from dp3.query.search import SimilarityIndex
+from dp3.library.stem_service import DATA_ROOT
+from dp3.audio.upload import song_identity, song_tags_from_media, wav_bytes
+from dp3.library.window_index import _read_connection, window_index_path
 
 
 STEMS = ("vocals", "bass", "drums", "other")

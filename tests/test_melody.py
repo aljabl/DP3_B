@@ -8,8 +8,8 @@ import numpy as np
 import pandas as pd
 
 from dp3 import config
-from dp3.melody import MelodyExtractor, melody_scores
-from dp3.search import SimilarityIndex
+from dp3.audio.melody import MelodyExtractor, melody_scores
+from dp3.query.search import SimilarityIndex
 
 
 NOTES = (60, 64, 62, 67, 65, 62, 69, 60)

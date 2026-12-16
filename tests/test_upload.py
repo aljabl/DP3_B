@@ -14,10 +14,10 @@ import soundfile as sf
 from streamlit.testing.v1 import AppTest
 
 from dp3 import config
-from dp3.library import catalog_path, catalog_snippets, claim_song, library_writer
-from dp3.save_audio import save_and_index_upload, save_uploaded_audio
-from dp3.stem_service import load_or_separate
-from dp3.upload import AudioUploadError, crop_audio, inspect_audio, song_identity, whole_clip_audio
+from dp3.library.catalog import catalog_path, catalog_snippets, claim_song, library_writer
+from dp3.library.save_audio import save_and_index_upload, save_uploaded_audio
+from dp3.library.stem_service import load_or_separate
+from dp3.audio.upload import AudioUploadError, crop_audio, inspect_audio, song_identity, whole_clip_audio
 
 
 APP_PATH = Path(__file__).resolve().parents[1] / "dp3" / "app.py"
@@ -58,12 +58,12 @@ def alac_bytes(seconds: int, *, sample_rate: int = SAMPLE_RATE,
 class UploadTests(unittest.TestCase):
     def setUp(self) -> None:
         self.data_root = Path(self.enterContext(TemporaryDirectory()))
-        self.enterContext(patch("dp3.stem_service.DATA_ROOT", self.data_root))
+        self.enterContext(patch("dp3.library.stem_service.DATA_ROOT", self.data_root))
         self.enterContext(patch("dp3.app.DATA_ROOT", self.data_root))
 
     def test_sidebar_writes_do_not_invalidate_the_search_catalog(self) -> None:
         from dp3.app import _catalog_index_revision, _file_version
-        from dp3.sidebar_library import save_sidebar_clip
+        from dp3.library.sidebar_library import save_sidebar_clip
 
         path = catalog_path(self.data_root)
         with library_writer(self.data_root):
@@ -79,7 +79,7 @@ class UploadTests(unittest.TestCase):
         self.assertNotEqual(revision, _catalog_index_revision(path, _file_version(path)))
 
     def test_library_restores_saved_clips_and_metadata_after_restart(self) -> None:
-        from dp3.sidebar_library import save_sidebar_clip
+        from dp3.library.sidebar_library import save_sidebar_clip
 
         legacy = inspect_audio("legacy.wav", audio_bytes(30))
         legacy.clip_bytes = legacy.source_bytes
@@ -203,7 +203,7 @@ class UploadTests(unittest.TestCase):
         upload = inspect_audio(
             "lossless.caf", alac_bytes(30, sample_rate=44100, container_format="caf")
         )
-        from dp3.upload import whole_clip_audio
+        from dp3.audio.upload import whole_clip_audio
         clip = whole_clip_audio(upload)
         with sf.SoundFile(BytesIO(clip)) as audio:
             self.assertLess(abs(audio.frames - upload.frames), 0.1 * upload.sample_rate)
@@ -237,7 +237,7 @@ class UploadTests(unittest.TestCase):
             crop_audio(short, 0)
 
     def test_encoder_padding_is_normalized_to_fifteen_seconds(self) -> None:
-        from dp3.upload import prepare_search_clip
+        from dp3.audio.upload import prepare_search_clip
 
         for offset in (-200, 200):
             with self.subTest(offset=offset):

@@ -5,9 +5,9 @@ from hashlib import sha256
 from pathlib import Path
 import sqlite3
 
-from .library import catalog_path, catalog_snippets, library_writer
-from .config import SEARCH_CLIP_SECONDS
-from .upload import AudioUploadError, UploadedAudio, inspect_audio, prepare_search_clip, whole_clip_audio
+from .catalog import catalog_path, catalog_snippets, library_writer
+from dp3.config import SEARCH_CLIP_SECONDS
+from dp3.audio.upload import AudioUploadError, UploadedAudio, inspect_audio, prepare_search_clip, whole_clip_audio
 
 
 def save_sidebar_clip(data_root: Path, audio_id: str, upload: UploadedAudio) -> None:

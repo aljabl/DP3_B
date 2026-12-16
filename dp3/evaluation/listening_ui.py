@@ -8,9 +8,9 @@ from pathlib import Path
 
 import streamlit as st
 
-from dp3.listening_study import (CONFIDENCE, SESSION_COUNT, export_csv, playback,
+from dp3.evaluation.listening_study import (CONFIDENCE, SESSION_COUNT, export_csv, playback,
                                  read_trials, record_choice)
-from dp3.stem_service import DATA_ROOT
+from dp3.library.stem_service import DATA_ROOT
 
 
 @st.cache_data(max_entries=48, show_spinner=False)
@@ -23,7 +23,7 @@ def _prepare():
     with st.status("Preparing the PREVIEWS trials…", expanded=True) as status:
         progress = st.empty()
         with subprocess.Popen(
-            [sys.executable, "-m", "dp3.listening_study"],
+            [sys.executable, "-m", "dp3.evaluation.listening_study"],
             cwd=DATA_ROOT.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, env=environment,
         ) as process:

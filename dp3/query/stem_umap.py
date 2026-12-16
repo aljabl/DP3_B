@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from . import config
+from dp3 import config
 from .search import SearchError, SearchResult, SimilarityIndex, _facet_scaling
-from .window_index import FEATURE_VERSION, load_window_index
+from dp3.library.window_index import FEATURE_VERSION, load_window_index
 
 if TYPE_CHECKING:
     from umap import UMAP

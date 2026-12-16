@@ -9,8 +9,8 @@ import numpy as np
 import soundfile as sf
 
 from dp3 import config
-from dp3.stem_service import load_or_separate, stem_cache_key
-from dp3.upload import crop_audio, inspect_audio, whole_clip_audio
+from dp3.library.stem_service import load_or_separate, stem_cache_key
+from dp3.audio.upload import crop_audio, inspect_audio, whole_clip_audio
 
 
 SAMPLE_RATE = 8000
