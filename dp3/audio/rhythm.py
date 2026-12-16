@@ -48,7 +48,8 @@ class RhythmExtractor:
             mask = (frequencies >= edges[band]) & (frequencies < edges[band + 1])
             bands[band] = np.log1p(spectrum[mask].sum(axis=0))
 
-        # Subtract the trailing 250 ms mean, as in the onset-pattern paper.
+        # Keep increases above each band's trailing 250 ms mean. A kick may
+        # produce a spike in the low bands and a hi-hat in the high bands.
         width = max(1, round(0.25 * config.ANALYSIS_SR / config.HOP))
         cumulative = np.pad(np.cumsum(bands, axis=1), ((0, 0), (1, 0)))
         end = np.arange(1, bands.shape[1] + 1)
@@ -57,6 +58,7 @@ class RhythmExtractor:
         onsets = np.maximum(bands - baseline, 0)
         if float(np.max(onsets)) < 1e-5:
             return np.zeros_like(onsets)
+        # Scale each band relative to a strong onset in that band.
         scale = np.percentile(onsets, 95, axis=1, keepdims=True)
         return np.clip(onsets / np.maximum(scale, 1e-5), 0, 4).astype(np.float32)
 
@@ -75,6 +77,7 @@ class RhythmExtractor:
         scores = np.zeros(len(METER_CANDIDATES), dtype=np.float32)
         if len(accents) >= 8 and float(np.std(accents)) > 1e-6:
             accents = (accents - accents.mean()) / (accents.std() + 1e-8)
+            # Favor groupings with strong accents that recur at the same phase.
             for i, meter in enumerate(METER_CANDIDATES):
                 phase_means = np.array([accents[phase::meter].mean()
                                         for phase in range(meter)])
@@ -92,6 +95,7 @@ class RhythmExtractor:
     @staticmethod
     def _periodicity(onsets: np.ndarray) -> np.ndarray:
         seconds_per_frame = config.HOP / config.ANALYSIS_SR
+        # Measure how often the onset strength repeats in overlapping slices.
         width = round(2.63 / seconds_per_frame)
         step = max(1, round(0.25 / seconds_per_frame))
         if onsets.shape[1] < width:
@@ -108,6 +112,8 @@ class RhythmExtractor:
         blend = (target - frequencies[lower]) / (frequencies[upper] - frequencies[lower])
         patterns = spectrum[:, :, lower] * (1 - blend) + spectrum[:, :, upper] * blend
         patterns = np.log1p(patterns)
+        # Compress the band-by-rate grid with a DCT. Pool the 51 retained
+        # coefficients across slices into 102 values.
         coefficients = dctn(patterns, type=2, norm="ortho", axes=(1, 2))
         compact = coefficients[:, :config.RHYTHM_DCT_BANDS, :config.RHYTHM_DCT_PERIODS]
         return np.concatenate((compact.mean(axis=0).ravel(),
@@ -116,6 +122,7 @@ class RhythmExtractor:
     @staticmethod
     def _groove(onsets: np.ndarray, beat_times: np.ndarray) -> tuple[np.ndarray, float, float]:
         beat_times = np.asarray(beat_times)
+        # Each beat has four equal subdivisions and three frequency groups.
         hist = np.zeros((len(beat_times) - 1, 3, config.RHYTHM_SUBDIVISIONS), np.float32)
         frame_times = np.arange(onsets.shape[1]) * config.HOP / config.ANALYSIS_SR
         beat = np.searchsorted(beat_times, frame_times, side="right") - 1
@@ -129,6 +136,8 @@ class RhythmExtractor:
         for band, values in enumerate(np.array_split(onsets, 3, axis=0)):
             np.add.at(hist, (beat, band, subdivision), values.sum(axis=0)[valid])
         totals = hist.sum(axis=(1, 2), keepdims=True)
+        # Use the share of each beat's onset strength in each bin, then
+        # summarize placement across beats with means and standard deviations.
         hist = np.divide(hist, totals, out=np.zeros_like(hist), where=totals > 1e-8)
         groove = np.concatenate((hist.mean(axis=0).ravel(), hist.std(axis=0).ravel()))
         density = float(np.mean(onsets.sum(axis=0) > 0.5))
@@ -141,10 +150,14 @@ class RhythmExtractor:
             return np.zeros(config.RHYTHM_DIM, np.float32)
         periodicity = self._periodicity(onsets)
         if len(context.beat_times) < 2:
+            # Repetition is measurable without beat times. Groove and context
+            # occupy their usual positions and are filled with zeros.
             return np.pad(periodicity, (0, config.RHYTHM_DIM - len(periodicity)))
         groove, density, syncopation = self._groove(onsets, context.beat_times)
         tempo = float(np.clip(context.tempo, 40, 240))
         octave_phase = 2 * np.pi * np.log2(tempo / 60)
+        # The cyclic tempo coordinates repeat at half and double tempo.
+        # The remaining tempo coordinate distinguishes those cases.
         context_values = np.array([
             np.sin(octave_phase), np.cos(octave_phase),
             np.log2(tempo / 40) / np.log2(240 / 40),

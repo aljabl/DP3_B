@@ -25,14 +25,9 @@ def to_analysis(audio: np.ndarray, sr: int) -> np.ndarray:
     return librosa.resample(librosa.to_mono(audio), orig_sr=sr, target_sr=config.ANALYSIS_SR)
 
 def pool(beat_matrix: np.ndarray) -> np.ndarray:
-    """
-    Collapse a (n_features, n_beats) matrix into a single vector: the mean and
-    std of each feature across all beats.
+    """Pool each feature across frames or beats into its mean and standard deviation."""
 
-    Each stem becomes a fixed size embedding: 24 numbers for chroma, 38 numbers
-    for MFCC), regardless of the stem's original length.
-    """
-
+    # Keep typical values and variation. Pooling discards frame or beat order.
     return np.concatenate([beat_matrix.mean(axis=1), beat_matrix.std(axis=1)]).astype(np.float32)
 
 class TimbreExtractor:
@@ -50,6 +45,8 @@ class TimbreExtractor:
         """Return the pooled timbre vector (mean and std of every feature)."""
 
         features = self._frame_features(stem)
+        # Summarize only active frames. The 49 feature rows yield 49 means
+        # followed by 49 standard deviations.
         return pool(features[:, self._active_frames(stem)])
 
     @staticmethod
@@ -58,6 +55,8 @@ class TimbreExtractor:
 
         sr, hop = config.ANALYSIS_SR, config.HOP
         spectrum = np.abs(librosa.stft(stem, hop_length=hop))
+        # Keep the 19 coefficients that describe the spectral envelope.
+        # Coefficient zero mostly represents overall level.
         mfcc = librosa.feature.mfcc(y=stem, sr=sr, hop_length=hop, n_mfcc=config.N_MFCC)[1:]
 
         return np.vstack([
@@ -67,8 +66,8 @@ class TimbreExtractor:
             librosa.feature.spectral_centroid(S=spectrum, sr=sr),    # brightness
             librosa.feature.spectral_rolloff(S=spectrum, sr=sr),     # high-frequency extent
             librosa.feature.spectral_flatness(S=spectrum),           # noisy vs tonal
-            # Spectral flux. Pooling keeps only its average and spread, not the
-            # timing of events, so it stays a timbre feature and not a rhythm one.
+            # Spectral flux describes how strongly the spectrum changes.
+            # Pooling retains its typical strength and variation.
             librosa.onset.onset_strength(y=stem, sr=sr, hop_length=config.HOP)[np.newaxis, :],
         ])
 
@@ -77,6 +76,7 @@ class TimbreExtractor:
 
         rms = librosa.feature.rms(y=stem, hop_length=config.HOP)[0]
         level_db = 20 * np.log10(rms + 1e-12)
+        # Use the stem's own peak frame as the reference for quiet frames.
         return level_db >= level_db.max() - self.active_range_db
 
 class FeatureExtractor:
@@ -166,6 +166,7 @@ class FeatureExtractor:
         }
 
     def _analyze_stems(self, mix: np.ndarray, stems: dict[str, np.ndarray], context):
+        # Check the whole-window stem level relative to the original mix.
         mix_rms = self._rms(mix) + 1e-12
         for name, audio in stems.items():
             level = float(20 * np.log10(self._rms(audio) / mix_rms + 1e-12))
@@ -175,7 +176,8 @@ class FeatureExtractor:
 
     def analyze_search_window(self, mix: np.ndarray, stems: dict[str, np.ndarray]) -> dict:
         """Compute the stem descriptors shared by the window index and Features queries."""
-        # Derive rhythm context from the mix, falling back to an empty beat grid.
+        # Use one shared beat grid for every stem. An empty grid still permits
+        # rhythm periodicity, timbre, and melody extraction.
         try:
             tempo, _, times = self.track_beats(mix)
         except ValueError:

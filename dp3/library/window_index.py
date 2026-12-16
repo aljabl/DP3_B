@@ -31,17 +31,22 @@ def window_index_path(data_root: Path, seconds: int) -> Path:
 
 def window_starts(duration: float, seconds: int = 15) -> list[float]:
     """Cover a clip with overlapping windows, including its final window."""
+    # Match the query's duration so search compares like-sized excerpts.
+    # The 5-second stride gives 15-second windows 10 seconds of overlap, so a
+    # phrase near one window's edge can appear closer to the center of another.
     stride = WINDOW_STEPS[seconds]
     last = duration - seconds
     if seconds == config.SEARCH_CLIP_SECONDS:
         if last < 0:
             return []
+        # Round down to millisecond precision so the final window still fits.
         last = floor(last * 1000 + 1e-8) / 1000
     else:
         if last < -0.1:
             return []
         last = round(max(0.0, last), 3)
     starts = [float(start) for start in range(0, int(last) + 1, stride)]
+    # Add a complete window at the end if the regular grid leaves a tail.
     if last > starts[-1]:
         starts.append(last)
     return starts
@@ -161,7 +166,8 @@ def _signature(mix_path: Path | None, stem_paths: dict[str, Path], seconds: int,
 def _extract_song(mix_path: Path | None, stem_paths: dict[str, Path],
                   extractor: FeatureExtractor, seconds: int = 15) -> list[tuple]:
     """Slice a separated song and extract its searchable window features."""
-    # Load the mix and available stems as mono at the shared analysis rate.
+    # Convert the mix and stems to mono at the same rate before slicing
+    # so each timestamp maps to the same sample index.
     if mix_path is None or not mix_path.is_file():
         return []
     stems = {name: load_mono(path) for name, path in stem_paths.items() if path.is_file()}
@@ -172,8 +178,11 @@ def _extract_song(mix_path: Path | None, stem_paths: dict[str, Path],
     by_start: dict[float, dict[str, np.ndarray]] = {}
     if seconds == config.SEARCH_CLIP_SECONDS:
         window_frames = seconds * sample_rate
+        # Each stem is limited by its own duration and the mix duration, so
+        # a truncated stem leaves the other stems' later windows available.
         for name, audio in stems.items():
             stops = window_starts(min(len(mix), len(audio)) / sample_rate, seconds)
+            # A nonempty mix shorter than 15 seconds gets one padded window.
             if not stops and 0 < len(mix) < window_frames and len(audio):
                 stops = [0.0]
             for start in stops:
@@ -187,6 +196,7 @@ def _extract_song(mix_path: Path | None, stem_paths: dict[str, Path],
     output = []
     # Analyze aligned excerpts, then pack each stem's descriptors for SQLite.
     for start, window_stems in sorted(by_start.items()):
+        # Slice at the same time so the mix's beat grid describes these stems.
         first = round(start * sample_rate)
         last = first + seconds * sample_rate
         mix_window = mix[first:last]
@@ -205,6 +215,8 @@ def _extract_song(mix_path: Path | None, stem_paths: dict[str, Path],
             if not all(facet in facets for facet in (config.TIMBRE, config.RHYTHM)):
                 continue
             melody = facets.get(config.MELODY)
+            # Keep the timestamp with the descriptors so search can locate
+            # the best-matching part of a song.
             output.append((stem, round(start * 1000),
                            np.asarray(facets[config.TIMBRE], dtype="<f4").tobytes(),
                            np.asarray(facets[config.RHYTHM], dtype="<f4").tobytes(),

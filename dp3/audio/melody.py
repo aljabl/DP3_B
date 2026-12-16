@@ -18,12 +18,13 @@ class MelodyExtractor:
         if len(stem) < config.ANALYSIS_SR // 2 or not np.any(stem):
             return patterns
         audio = librosa.resample(stem, orig_sr=config.ANALYSIS_SR, target_sr=sample_rate)
+        # Estimate one predominant pitch about every 23 ms.
         pitch = librosa.yin(audio, fmin=35, fmax=1600, sr=sample_rate,
                             frame_length=frame_length, hop_length=hop)
         frames = librosa.util.frame(np.pad(audio, frame_length // 2),
                                     frame_length=frame_length, hop_length=hop).T
-        # YIN returns a frequency even for noise. Require the waveform to
-        # actually repeat at that period and reject quiet bleed between notes.
+        # Compare each frame with itself shifted by the estimated period.
+        # Keep estimates supported by waveform repetition and enough energy.
         period = np.rint(sample_rate / pitch).astype(int)
         region = np.arange(256, 640)
         original = frames[:, region]
@@ -35,6 +36,7 @@ class MelodyExtractor:
             energy * np.linalg.norm(shifted, axis=1) + 1e-12
         )
         voiced = (similarity >= 0.78) & (energy >= 0.06 * energy.max()) & (energy > 1e-5)
+        # Represent reliable pitches as whole semitones on the MIDI scale.
         midi = np.rint(median_filter(librosa.hz_to_midi(pitch), size=3))
         notes = np.where(voiced, midi, -1).astype(int)
 
@@ -42,6 +44,7 @@ class MelodyExtractor:
         first, last_note_end = 0, 0
         for note, run in groupby(notes):
             length = sum(1 for _ in run)
+            # Require three stable frames and split phrases at long gaps.
             if note >= 0 and length >= 3:
                 gap = first - last_note_end
                 if gap > 24 and phrases[-1]:
@@ -52,8 +55,9 @@ class MelodyExtractor:
                 last_note_end = first + length
             first += length
 
-        # Reject fragments that only repeat one pitch or contain too little
-        # continuous note order. Never join patterns across long gaps.
+        # Require four notes and two distinct pitches. Successive semitone
+        # differences let a phrase match across keys, such as (+2, +2, +3)
+        # for both C-D-E-G and G-A-B-D.
         intervals = [np.diff(phrase) for phrase in phrases
                      if len(phrase) >= 4 and len(set(phrase)) >= 2]
         width = config.MELODY_PATTERNS_PER_LENGTH
@@ -68,6 +72,8 @@ class MelodyExtractor:
                 tokens.extend((windows + 18) @ (37 ** np.arange(length - 1, -1, -1)) + 1)
             if len(tokens) > width:
                 tokens = np.asarray(tokens)[np.linspace(0, len(tokens) - 1, width, dtype=int)]
+            # Store distinct IDs in each length's 128-slot block. Zero marks
+            # unused space. Order is preserved within each pattern ID.
             unique = np.unique(tokens)
             patterns[block * width:block * width + len(unique)] = unique
         return patterns
